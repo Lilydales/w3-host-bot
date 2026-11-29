@@ -1,0 +1,234 @@
+//! Local match and play history. The SQLite connection is owned by the UI thread.
+use std::{fmt::Write, path::Path, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use ghost_reforged::bans::BanList;
+
+// Encode text as a hex literal so no player-controlled bytes become SQL syntax.
+fn literal(value: &str) -> String {
+    let mut result = "CAST(X'".to_owned();
+    for byte in value.bytes() { let _ = write!(result, "{byte:02x}"); }
+    result.push_str("' AS TEXT)");
+    result
+}
+
+pub(super) struct Game {
+    pub id: i64,
+    pub room: String,
+    pub map: String,
+    pub started: String,
+    pub duration: Option<u64>,
+    pub state: String,
+}
+pub(super) struct Player {
+    pub name: String,
+    pub own: bool,
+    pub early_reason: String,
+    pub banned: bool,
+}
+pub(super) struct Day {
+    pub date: String,
+    pub hosting: u64,
+    pub playing: u64,
+    pub games: u64,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    db: Option<db::Db>,
+    pub error: Option<String>,
+    pub filter: String,
+    pub page: u32,
+    pub more: bool,
+    pub games: Vec<Game>,
+    pub days: Vec<Day>,
+    pub selected: Option<i64>,
+    pub players: Vec<Player>,
+    pub pending_ban: Option<String>,
+    pub ban_reason: String,
+    pub notice: String,
+    active: Option<i64>,
+    pub replay_match: Option<i64>,
+    checkpoint: Option<Instant>,
+}
+
+impl History {
+    pub fn open(directory: &Path) -> Self {
+        let opened = db::Db::open(&directory.join("history.sqlite3")).and_then(|db| {
+            db.exec(include_str!("history.sql"))?;
+            db.exec("UPDATE matches SET state='Interrupted' WHERE state='In progress'")?;
+            Ok(db)
+        });
+        match opened {
+            Ok(db) => Self { db: Some(db), ..Self::default() },
+            Err(error) => Self { error: Some(error), ..Self::default() },
+        }
+    }
+
+    fn sql(&mut self, sql: &str) -> Option<Vec<Vec<String>>> {
+        match self.db.as_ref()?.exec(sql) {
+            Ok(rows) => Some(rows),
+            Err(error) => { self.error = Some(error); None }
+        }
+    }
+
+    pub fn started_hosting(&mut self) { self.checkpoint = Some(Instant::now()); }
+
+    pub fn checkpoint(&mut self, force: bool) -> bool {
+        let Some(last) = self.checkpoint else { return false; };
+        let elapsed = last.elapsed().as_secs();
+        if elapsed == 0 || (!force && elapsed < 15) { return false; }
+        let end = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let start = end.saturating_sub(elapsed.min(30)); // Do not charge a long sleep as play.
+        let query = include_str!("history_usage.sql")
+            .replace("{start}", &start.to_string()).replace("{end}", &end.to_string())
+            .replace("{playing}", if self.active.is_some() { "1" } else { "0" });
+        self.checkpoint = Some(last + Duration::from_secs(elapsed));
+        self.sql(&query).is_some()
+    }
+
+    pub fn stopped_hosting(&mut self, seconds: Option<u64>) {
+        self.finish_match(seconds, "Interrupted");
+        self.checkpoint = None;
+    }
+
+    pub fn game_started(&mut self, room: &str, map: &str, roster: &[String], own: Option<&str>) {
+        if self.checkpoint.is_none() || self.active.is_some() || self.db.is_none() { return; }
+        self.checkpoint(true);
+        let mut sql = format!("BEGIN; INSERT INTO matches(room,map,started) VALUES ({},{},datetime('now','localtime'));", literal(room), literal(map));
+        for (name, me) in roster.iter().map(|name| (name.as_str(), false)).chain(own.into_iter().map(|name| (name, true))) {
+            let _ = write!(sql, "INSERT OR REPLACE INTO roster SELECT max(id),{},{} FROM matches;", literal(name), u8::from(me));
+        }
+        sql.push_str("SELECT max(id) FROM matches; COMMIT;");
+        if let Some(rows) = self.sql(&sql) {
+            self.active = rows.first().and_then(|r| r[0].parse().ok());
+        } else if let Some(db) = &self.db { let _ = db.exec("ROLLBACK"); }
+    }
+
+    pub fn active_match(&self) -> Option<i64> { self.active }
+
+    pub fn finish_match(&mut self, seconds: Option<u64>, state: &str) {
+        self.checkpoint(true);
+        if let Some(id) = self.active.take() {
+            let duration = seconds.map_or_else(|| "NULL".to_owned(), |n| n.to_string());
+            self.sql(&format!("UPDATE matches SET duration={duration}, state={} WHERE id={id}", literal(state)));
+        }
+    }
+
+    pub fn auto_banned(&mut self, id: i64, name: &str, reason: &str) {
+        self.sql(&format!("INSERT OR REPLACE INTO early_bans SELECT match_id, player, {} FROM roster \
+            WHERE match_id={id} AND player={} AND own=0", literal(reason), literal(name)));
+    }
+
+    pub fn refresh_days(&mut self) {
+        let Some(rows) = self.sql("WITH dates(day) AS (SELECT date('now','localtime') UNION SELECT day FROM daily_usage \
+            UNION SELECT substr(started,1,10) FROM matches) SELECT dates.day, coalesce(hosting_seconds,0), coalesce(playing_seconds,0), \
+            (SELECT count(*) FROM matches WHERE substr(started,1,10)=dates.day) FROM dates LEFT JOIN daily_usage USING(day) ORDER BY dates.day DESC")
+        else { return; };
+        self.days = rows.into_iter().map(|r| Day { date: r[0].clone(), hosting: r[1].parse().unwrap_or_default(),
+            playing: r[2].parse().unwrap_or_default(), games: r[3].parse().unwrap_or_default() }).collect();
+    }
+
+    pub fn refresh_games(&mut self) {
+        let needle = literal(self.filter.trim());
+        let offset = u64::from(self.page) * 20;
+        let Some(rows) = self.sql(&format!("SELECT id,room,map,started,duration,state FROM matches m \
+            WHERE {needle}='' OR instr(lower(room),lower({needle}))>0 OR EXISTS (SELECT 1 FROM roster r \
+            WHERE r.match_id=m.id AND instr(lower(r.player),lower({needle}))>0) ORDER BY id DESC LIMIT 21 OFFSET {offset}"))
+        else { return; };
+        self.more = rows.len() > 20;
+        self.games = rows.into_iter().take(20).filter_map(|r| Some(Game { id: r[0].parse().ok()?, room: r[1].clone(),
+            map: r[2].clone(), started: r[3].clone(), duration: r[4].parse().ok(), state: r[5].clone() })).collect();
+    }
+
+    pub fn refresh_players(&mut self, bans: &BanList) {
+        self.players.clear();
+        let Some(id) = self.selected else { return; };
+        let Some(rows) = self.sql(&format!("SELECT player,own,coalesce(reason,'') FROM roster LEFT JOIN early_bans USING(match_id,player) \
+            WHERE match_id={id} ORDER BY own DESC,player")) else { return; };
+        self.players = rows.into_iter().map(|r| Player { banned: bans.is_banned(&r[0]), name: r[0].clone(),
+            own: r[1] == "1", early_reason: r[2].clone() }).collect();
+    }
+}
+#[cfg(windows)]
+mod db {
+    use std::{ffi::{CStr,CString,c_char,c_int,c_void},path::Path,ptr};
+    type Callback = unsafe extern "C" fn(*mut c_void,c_int,*mut *mut c_char,*mut *mut c_char)->c_int;
+    #[link(name="winsqlite3.dll",kind="raw-dylib")]
+    unsafe extern "C" {
+        fn sqlite3_open_v2(name:*const c_char, out:*mut *mut c_void, flags:c_int, vfs:*const c_char)->c_int;
+        fn sqlite3_close(db:*mut c_void)->c_int;
+        fn sqlite3_exec(db:*mut c_void,sql:*const c_char,cb:Option<Callback>,arg:*mut c_void,err:*mut *mut c_char)->c_int;
+        fn sqlite3_errmsg(db:*mut c_void)->*const c_char;
+        fn sqlite3_busy_timeout(db:*mut c_void,ms:c_int)->c_int;
+    }
+    pub(super) struct Db(*mut c_void);
+    impl Drop for Db { fn drop(&mut self) { if !self.0.is_null() { unsafe { sqlite3_close(self.0); } } } }
+    unsafe extern "C" fn collect(arg:*mut c_void,n:c_int,values:*mut *mut c_char,_:*mut *mut c_char)->c_int {
+        // Both pointers are valid only for this synchronous sqlite3_exec callback.
+        let rows = unsafe { &mut *arg.cast::<Vec<Vec<String>>>() };
+        let cols = unsafe { std::slice::from_raw_parts(values,n as usize) };
+        rows.push(cols.iter().map(|&p| if p.is_null() { String::new() }
+            else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }).collect());
+        0
+    }
+    impl Db {
+        pub(super) fn open(path:&Path)->Result<Self,String> {
+            let path = CString::new(path.to_string_lossy().as_bytes()).map_err(|e|e.to_string())?;
+            let mut db = Self(ptr::null_mut());
+            let code = unsafe { sqlite3_open_v2(path.as_ptr(),&mut db.0,2|4,ptr::null()) };
+            db.check(code)?;
+            unsafe { sqlite3_busy_timeout(db.0,75); }
+            db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+            Ok(db)
+        }
+        fn check(&self,code:c_int)->Result<(),String> {
+            if code == 0 { return Ok(()); }
+            if self.0.is_null() { return Err(format!("SQLite error {code}")); }
+            Err(unsafe { CStr::from_ptr(sqlite3_errmsg(self.0)) }.to_string_lossy().into_owned())
+        }
+        pub(super) fn exec(&self,sql:&str)->Result<Vec<Vec<String>>,String> {
+            let sql = CString::new(sql).map_err(|e|e.to_string())?;
+            let mut rows = Vec::<Vec<String>>::new();
+            self.check(unsafe { sqlite3_exec(self.0,sql.as_ptr(),Some(collect),
+                (&mut rows as *mut Vec<Vec<String>>).cast(),ptr::null_mut()) })?;
+            Ok(rows)
+        }
+    }
+}
+#[cfg(not(windows))]
+mod db {
+    pub(super) struct Db;
+    impl Db {
+        pub(super) fn open(_: &std::path::Path)->Result<Self,String> { Err("History requires Windows".into()) }
+        pub(super) fn exec(&self,_:&str)->Result<Vec<Vec<String>>,String> { unreachable!() }
+    }
+}
+#[cfg(all(test,windows))]
+#[test]
+fn sqlite_imports_and_history_schema_work_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db::Db::open(&dir.path().join("history.sqlite3")).unwrap();
+    db.exec(SCHEMA).unwrap();
+    assert!(!db.exec(DAYS).unwrap().is_empty());
+
+#[cfg(all(test, windows))]
+#[test]
+fn history_persists_roster_and_reason_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(dir.path());
+    h.started_hosting();
+    h.game_started("Host's #1", "Direct Strike", &["Guest#42".into()], Some("Me#1"));
+    let id = h.active_match().unwrap();
+    h.finish_match(Some(200), "Finished");
+    h.auto_banned(id, "guest#42", "Left the game early (3:12)");
+    drop(h);
+    let mut h = History::open(dir.path());
+    h.filter = "GUEST#42".into();
+    h.refresh_games();
+    assert_eq!(h.games.len(), 1);
+    assert_eq!(h.games[0].room, "Host's #1");
+    h.selected = Some(id);
+    let bans = dir.path().join("bans.json");
+    h.refresh_players(&BanList::open(Some(&bans)));
+    assert!(h.players[0].own);
+    assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
+}

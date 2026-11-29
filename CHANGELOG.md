@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.31.0 - 2026-11-29
+
+### Added
+- Local SQLite History with room and BattleTag search, paged rosters, and confirmed bans through the existing ban list. Stores recorded Play-as-host matches without a game-count limit.
+- Daily local-time hosting time, in-game time and games started; idle launcher time and chat are not recorded.
+- Record newly applied replay auto-bans as `Left the game early (m:ss)` and show `Auto-ban: Early leave` on the matching roster. Ban eligibility is unchanged.
+
 ## 0.30.1 - 2026-11-29
 
 ### Fixed

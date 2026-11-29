@@ -17,6 +17,7 @@ pub enum Page {
     Hosting,
     Profiles,
     Activity,
+    History,
     Options,
 }
 
@@ -36,6 +37,7 @@ pub enum Field {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    History(super::history_view::HistoryAction),
     UpdateChecked(Result<Option<super::updates::Release>, String>),
     /// Periodic update check (every minute).
     CheckUpdates,
@@ -332,6 +334,7 @@ pub struct App {
     pub(super) close_prompt: Option<(iced::window::Id, bool)>,
     /// When hosting started (cleared when it stops); shown as the running time.
     pub(super) hosting_since: Option<Instant>,
+    pub(super) history: super::history::History,
     /// Position and colour of everyone in the current lobby (host included), kept for
     /// the match: name → (slot, colour).
     pub(super) seats: std::collections::HashMap<String, (u8, Option<u8>)>,
@@ -352,6 +355,7 @@ impl App {
             }
             form.profile.map = Some(map);
         }
+        let history = if store.is_some() { super::history::History::open(directory) } else { Default::default() };
         let mut app = Self {
             updates: Default::default(),
             data_directory: directory.to_owned(),
@@ -414,6 +418,7 @@ impl App {
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
             hosting_since: None,
+            history,
             seats: Default::default(),
             published_hosting: None,
         };
@@ -697,7 +702,11 @@ impl App {
                     return iced::window::close(id);
                 }
             }
-            Message::Page(page) => self.motion.navigate(self.page, page),
+            Message::Page(page) => {
+                if page == Page::History { self.refresh_history(); }
+                self.motion.navigate(self.page, page);
+            }
+            Message::History(command) => self.history_action(command),
             Message::Edit(field, value) => {
                 match field {
                     Field::Title => self.form.profile.title = value,

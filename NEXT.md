@@ -34,3 +34,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 - **README is out of date**: says `ban.txt` (now `bans.json`), game build 3.0.0.24268 vs `Config::default()` 3.0.1.24371, no mention of Play-as-host, DS filter, replays.
 - **Remove the temporary protocol logger** (`src/protocol_log.rs`, calls in `src/transport.rs`) when investigation is finished.
 - **Long lobby names** may wrap in the Hosting status bar at 1000 px; shorten with "…".
+
+## Match history
+
+- To transfer usage and matches, close the launcher and copy `history.sqlite3` from the active data directory. Existing `bans.json` is separate. History is collected from v0.31.0 onwards; no backfill. Future options: weekly summary and export.

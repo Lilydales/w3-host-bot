@@ -14,6 +14,8 @@ mod frame_art;
 mod game_controls;
 mod instance;
 mod close_ui;
+mod history;
+mod history_view;
 mod hosting;
 mod hosting_view;
 mod journal;

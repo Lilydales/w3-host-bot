@@ -68,6 +68,7 @@ impl App {
         };
         self.worker = Some(Worker::start(config)?);
         self.hosting_since = Some(Instant::now());
+        self.history.started_hosting();
         self.hosting_requested = true;
         self.last_reserved = None;
         self.lobby = None;
@@ -102,6 +103,9 @@ impl App {
 
     pub(super) fn poll_host(&mut self) {
         self.poll_replay();
+        if self.history.checkpoint(false) && self.page == super::app::Page::History {
+            self.history.refresh_days();
+        }
         if self.settings_due.is_some_and(|due| Instant::now() >= due) {
             self.settings_due = None;
             self.apply_settings();
@@ -181,6 +185,8 @@ impl App {
                 }
                 Event::Finished(result) => {
                     self.hosting_requested = false;
+                    self.history.stopped_hosting(self.game_started_at.map(|t| t.elapsed().as_secs()));
+                    self.history_changed();
                     self.hosting_since = None;
                     self.preview.target(None);
                     self.worker = None;
@@ -225,6 +231,8 @@ impl App {
     pub(super) fn match_ended(&mut self) {
         self.in_game = false;
         self.read_replay();
+        self.history.finish_match(self.game_started_at.map(|t| t.elapsed().as_secs()), "Finished");
+        self.history_changed();
         let Some(started) = self.game_started_at.take() else {
             return;
         };
@@ -277,6 +285,11 @@ impl App {
                 self.log_line(&format!("Lobby created · {name}"), true)
             }
             Activity::GameStarted(name) => {
+                if self.form.profile.player_host && !self.in_game {
+                    let roster = if self.last_roster.0 == name { self.last_roster.1.as_slice() } else { &[] };
+                    self.history.game_started(&name, &self.form.profile.map_label(), roster, self.own_name.as_deref());
+                    self.history_changed();
+                }
                 self.in_game = true;
                 self.game_started_at = Some(Instant::now());
                 self.game_started_wall = Some(std::time::SystemTime::now());

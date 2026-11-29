@@ -320,6 +320,7 @@ impl App {
             })
             .is_ok()
         {
+            self.history.replay_match = self.history.active_match();
             self.replay_job = Some(receiver);
         }
     }
@@ -347,6 +348,7 @@ impl App {
     }
 
     pub(super) fn replay_read(&mut self, result: Result<Summary, ReplayError>) {
+        let history_match = self.history.replay_match.take();
         let summary = match result {
             Ok(summary) => summary,
             Err(ReplayError::Missing(reason)) => {
@@ -407,9 +409,15 @@ impl App {
         let bans = to_ban(&summary, rule, window, own.as_deref());
         let mut banned = Vec::new();
         for (name, at) in bans {
-            let reason = format!("Left the game early ({})", replay::clock(at));
-            match self.ban_name_with(&name, &reason) {
-                Ok(()) => banned.push(name),
+            let reason = format!("{} ({})", super::ban_list::EARLY_LEAVE_REASON, replay::clock(at));
+            match self.save_ban_with_reason(&name, &reason) {
+                Ok(true) => {
+                    if let Some(id) = history_match {
+                        self.history.auto_banned(id, &name, &reason);
+                    }
+                    banned.push(name);
+                }
+                Ok(false) => {},
                 Err(error) => self.log(&format!("Replay · {name} could not be banned: {error}")),
             }
         }
@@ -422,6 +430,7 @@ impl App {
             game.auto_banned = banned;
             game.replay = Some(summary);
         }
+        self.history_changed();
     }
 
     pub(super) fn replay_message(&mut self, message: &Message) -> Option<iced::Task<Message>> {

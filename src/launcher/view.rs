@@ -86,6 +86,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (Page::Profiles, "Profiles", Icon::People),
         (Page::Options, "Options", Icon::Gear),
         (Page::Activity, "Activity", Icon::Scroll),
+        (Page::History, "History", Icon::Scroll),
     ] {
         tabs = tabs.push(effects::skin(
             effects::hover(
@@ -130,6 +131,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Page::Hosting => super::hosting_view::view(app),
         Page::Profiles => profiles(app),
         Page::Activity => activity(app),
+        Page::History => super::history_view::view(app),
         Page::Options => super::options_view::view(app),
     };
     let content = container(effects::slide(body, app.motion.page.value(app.motion.now)))

@@ -85,6 +85,11 @@ impl App {
     /// Saves the ban locally (`bans.json`). If the player joins a later lobby, the host
     /// removes them with Warcraft III's native ban.
     pub(super) fn ban_name_with(&mut self, name: &str, reason: &str) -> Result<(), String> {
+        self.save_ban_with_reason(name, reason).map(|_| ())
+    }
+
+    /// True only when a new ban was written, not when an existing reason was preserved.
+    pub(super) fn save_ban_with_reason(&mut self, name: &str, reason: &str) -> Result<bool, String> {
         let name = name.trim().to_owned();
         if name.is_empty() {
             return Err("Type a BattleTag to ban, for example Name#1234.".into());
@@ -108,7 +113,7 @@ impl App {
         self.log(&line);
         self.notice = line;
         self.notice_error = false;
-        Ok(())
+        Ok(added)
     }
 
     pub(super) fn ban_message(&mut self, message: &Message) -> bool {
