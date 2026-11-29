@@ -41,7 +41,9 @@ pub enum Message {
     DsMapFolderPicked(Result<Option<PathBuf>, String>),
     CheckDsMap,
     AutoCheckDsMap,
-    DsMapChecked(Result<String, String>),
+    DsMapChecked(Result<super::ds_maps::CheckResult, String>),
+    DismissDsMapNotice,
+    OpenDsMapNotes,
     History(super::history_view::HistoryAction),
     UpdateChecked(Result<Option<super::updates::Release>, String>),
     /// Periodic update check (every minute).
@@ -713,7 +715,8 @@ impl App {
                 }
             }
             Message::PickDsMapFolder | Message::DsMapFolderPicked(_) | Message::CheckDsMap
-            | Message::DsMapChecked(_) | Message::AutoCheckDsMap => {},
+            | Message::DsMapChecked(_) | Message::AutoCheckDsMap
+            | Message::DismissDsMapNotice | Message::OpenDsMapNotes => {},
             Message::Page(page) => {
                 if page == Page::History { self.refresh_history(); }
                 self.motion.navigate(Instant::now());

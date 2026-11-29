@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.34.0 - 2026-11-30
+
+### Added
+- Show an in-app Direct Strike map update notice for a selected older listed build. The popup shows both build numbers and up to four exact-build patch notes. It waits until the bot is out of a match and visible, and remembers acknowledged builds across restarts. Automatic checks remain read-only and do not delay hosting.
+
 ## 0.33.1 - 2026-11-30
 
 ### Fixed

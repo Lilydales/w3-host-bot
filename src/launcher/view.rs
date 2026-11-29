@@ -189,6 +189,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         base
     };
+    let composed = super::ds_maps::modal(app, composed);
     super::close_ui::modal(app, super::update_ui::modal(app, composed))
 }
 fn profiles(app: &App) -> Element<'_, Message> {

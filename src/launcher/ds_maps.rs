@@ -1,12 +1,13 @@
 //! Read-only Direct Strike release and local cache check.
-use std::{io::Read, path::{Path, PathBuf}, time::Duration};
+use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}, time::Duration};
 use serde::Deserialize;
-use iced::{Task, Element, widget::{column, row, text}};
+use iced::{Color, Element, Fill, Task, widget::{column, container, opaque, row, scrollable, space, stack, text}};
 use super::{app::{App, Message}, widgets::{action, muted}};
 
 const PATCHES: &str = "https://www.ds-report.com/api/w3c-patches";
 const NOTES: &str = "https://www.ds-report.com/api/patch-notes?page=0";
 const FOLDER_SETTING: &str = "w3c-map-folder.json";
+const SEEN_SETTING: &str = "ds-map-notices-seen.json";
 const LIMIT: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -31,6 +32,26 @@ struct Section { section_title: String, notes: Vec<Note> }
 #[serde(rename_all = "PascalCase")]
 struct Note { title: String, note: String }
 
+#[derive(Debug, Clone)]
+pub(super) struct CheckResult {
+    report: String,
+    notice: Option<MapNotice>,
+}
+
+#[derive(Debug, Clone)]
+struct MapNotice {
+    current: String,
+    newest: String,
+    notes: Vec<String>,
+}
+
+impl MapNotice {
+    fn visible(&self, selected: Option<&Path>, checked: Option<&Path>, blocked: bool,
+        seen: &BTreeSet<String>) -> bool {
+        !blocked && selected.is_some() && selected == checked && !seen.contains(&self.newest)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     folder: Option<PathBuf>,
@@ -38,22 +59,31 @@ pub(super) struct State {
     report: String,
     checked_map: Option<PathBuf>,
     folder_error: Option<String>,
+    notice_error: Option<String>,
+    notice: Option<MapNotice>,
+    seen: BTreeSet<String>,
 }
 
 impl State {
     pub(super) fn load(directory: &Path) -> Self {
         let folder = std::fs::read(directory.join(FOLDER_SETTING)).ok()
             .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok());
-        Self { folder, ..Self::default() }
+        let seen = std::fs::read(directory.join(SEEN_SETTING)).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Self { folder, seen, ..Self::default() }
     }
 }
 
 fn save_folder(directory: &Path, folder: &Path) -> Result<(), String> {
+    save_setting(directory, FOLDER_SETTING, folder)
+}
+
+fn save_setting<T: serde::Serialize + ?Sized>(directory: &Path, name: &str, value: &T) -> Result<(), String> {
     use std::io::Write;
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut file, folder).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, value).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
-    file.persist(directory.join(FOLDER_SETTING)).map_err(|e| e.to_string())?;
+    file.persist(directory.join(name)).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -95,19 +125,23 @@ fn fetch<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Resu
     serde_json::from_slice(&bytes).map_err(|error| format!("Unexpected DS Report response: {error}"))
 }
 
-fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<String, String> {
+fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResult, String> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8))
         .redirects(0).user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION"))).build();
     let patches: Vec<Patch> = fetch(&agent, PATCHES)?;
     let (patch, newest) = latest(&patches).ok_or("No recognised Direct Strike release was listed.")?;
     let mut report = format!("Latest listed W3C build: {newest} (stats patch {}, {}). Map ID: {}.",
         patch.patch_version, patch.release_date.split('T').next().unwrap_or(""), patch.map_id);
+    let mut notice = None;
     if let Some(selected) = selected {
         let local = map_build(&selected);
         let status = match local.as_deref() {
             Some(value) if value == newest.as_str() => "matches the latest listed build by filename",
             Some(value) if patches.iter().any(|p| p.release_date < patch.release_date
-                && build(&p.map_id).as_deref() == Some(value)) => "older listed build; a newer release is listed",
+                && build(&p.map_id).as_deref() == Some(value)) => {
+                notice = Some(MapNotice { current: value.to_owned(), newest: newest.clone(), notes: vec![] });
+                "older listed build; a newer release is listed"
+            }
             _ => "not comparable by filename (possibly a custom or unlisted build)",
         };
         let name = selected.file_name().unwrap_or_default().to_string_lossy();
@@ -145,16 +179,20 @@ fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<String, S
                 report.push_str(&format!("\nPatch notes for {newest}:"));
                 for (title, note) in entry.sections.iter().flat_map(|s| s.notes.iter().map(move |n| (&s.section_title, n))).take(4) {
                     let detail: String = note.note.chars().take(240).collect();
-                    report.push_str(&format!("\n{title}: {}. {detail}", note.title));
+                    let title: String = title.chars().take(80).collect();
+                    let heading: String = note.title.chars().take(140).collect();
+                    let line = format!("{title}: {heading}. {detail}");
+                    report.push_str(&format!("\n{line}"));
+                    if let Some(notice) = &mut notice { notice.notes.push(line); }
                 }
             } else { report.push_str("\nNo exact-build patch notes were found on the first page."); }
         }
         Err(_) => report.push_str("\nPatch notes unavailable; the release and folder check still completed."),
     }
-    Ok(report)
+    Ok(CheckResult { report, notice })
 }
 
-async fn check_async(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<String, String> {
+async fn check_async(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResult, String> {
     let (tx, rx) = iced::futures::channel::oneshot::channel();
     std::thread::Builder::new().name("ghost-ds-map-check".into())
         .spawn(move || { let _ = tx.send(check(folder, selected)); })
@@ -176,11 +214,23 @@ impl App {
         if state.busy { return Task::none(); }
         state.busy = true;
         state.report = "Checking Direct Strike releases and patch notes...".into();
+        if state.checked_map != self.form.profile.map { state.notice = None; }
         state.checked_map = self.form.profile.map.clone();
         Task::perform(check_async(state.folder.clone(), state.checked_map.clone()), Message::DsMapChecked)
     }
 
     pub(super) fn ds_map_message(&mut self, message: &Message) -> Option<Task<Message>> {
+        if matches!(message, Message::DismissDsMapNotice | Message::OpenDsMapNotes) {
+            if let Some(build) = visible_notice(self).map(|notice| notice.newest.clone()) {
+                self.ds_maps.seen.insert(build);
+                self.ds_maps.notice_error = save_setting(&self.data_directory, SEEN_SETTING, &self.ds_maps.seen)
+                    .err().map(|error| format!("Could not remember dismissed map notices: {error}"));
+                if matches!(message, Message::OpenDsMapNotes) {
+                    return Some(Task::done(Message::Page(super::app::Page::Options)));
+                }
+            }
+            return Some(Task::none());
+        }
         let state = &mut self.ds_maps;
         match message {
             Message::PickDsMapFolder if !state.busy => {
@@ -207,7 +257,13 @@ impl App {
             Message::CheckDsMap => Some(self.begin_ds_check()),
             Message::DsMapChecked(result) => {
                 state.busy = false;
-                state.report = result.clone().unwrap_or_else(|e| format!("Direct Strike check unavailable: {e}"));
+                match result {
+                    Ok(result) => {
+                        state.report = result.report.clone();
+                        state.notice = result.notice.clone();
+                    }
+                    Err(error) => state.report = format!("Direct Strike check unavailable: {error}"),
+                }
                 Some(Task::none())
             }
             Message::PickDsMapFolder => Some(Task::none()),
@@ -233,6 +289,42 @@ pub(super) fn hosting_status(app: &App) -> Option<String> {
     state.report.lines().next().map(str::to_owned)
 }
 
+fn visible_notice(app: &App) -> Option<&MapNotice> {
+    let state = &app.ds_maps;
+    let selected = app.form.profile.map.as_deref();
+    let blocked = app.in_game || app.hidden || app.picking || app.close_prompt.is_some()
+        || app.motion.modal_visible() || app.updates.available.is_some()
+        || app.updates.downloading || app.updates.ready.is_some();
+    state.notice.as_ref().filter(|n| is_ds(selected) && n.visible(
+        selected, state.checked_map.as_deref(), blocked, &state.seen))
+}
+
+pub(super) fn modal<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
+    let Some(notice) = visible_notice(app) else { return base; };
+    let mut details = column![].spacing(8);
+    if notice.notes.is_empty() {
+        details = details.push(text("Patch notes for this exact build are not available yet.").size(14));
+    } else {
+        for note in &notice.notes { details = details.push(text(note).size(14)); }
+    }
+    let content = column![
+        text("New Direct Strike map found").size(23).color(super::palette::GOLD),
+        text(format!("Selected build: {}   |   New build: {}", notice.current, notice.newest)).size(16),
+        scrollable(details.width(Fill)).height(150),
+        muted("Your selected map stays unchanged. No map was downloaded."),
+        row![space().width(Fill), action("Map update options", Message::OpenDsMapNotes, true),
+            action("Dismiss", Message::DismissDsMapNotice, true)].spacing(10),
+    ].spacing(12);
+    stack![base,
+        opaque(container(space()).width(Fill).height(Fill).style(|_| container::Style {
+            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
+            ..Default::default()
+        })),
+        container(opaque(container(content).padding(24).width(520).style(super::palette::panel)))
+            .center_x(Fill).center_y(Fill),
+    ].into()
+}
+
 pub(super) fn section(app: &App) -> Element<'_, Message> {
     let state = &app.ds_maps;
     let folder = state.folder.as_ref().map(|p| p.display().to_string())
@@ -242,6 +334,7 @@ pub(super) fn section(app: &App) -> Element<'_, Message> {
             action("Check for map updates", Message::CheckDsMap, !state.busy)].spacing(8),
         muted("Checks automatically when you open the bot or start Direct Strike hosting, then every 15 minutes while configured. Checks never change maps."),
         muted(state.folder_error.as_deref().unwrap_or("")),
+        muted(state.notice_error.as_deref().unwrap_or("")),
         muted(&state.report)].spacing(8).into()
 }
 
@@ -258,6 +351,23 @@ mod tests {
             save_folder(data.path(), &folder).unwrap();
             assert_eq!(State::load(data.path()).folder, Some(folder));
         }
+    }
+
+    #[test]
+    fn notice_waits_until_unblocked_and_dismissal_survives_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let map = Path::new("Direct Strike 6.5.12f.w3x");
+        let notice = MapNotice { current: "6.5.12f".into(), newest: "6.5.13f".into(), notes: vec![] };
+        let mut state = State::load(data.path());
+        assert!(!notice.visible(Some(map), Some(map), true, &state.seen));
+        assert!(notice.visible(Some(map), Some(map), false, &state.seen));
+        assert!(!notice.visible(Some(Path::new("other.w3x")), Some(map), false, &state.seen));
+        state.seen.insert(notice.newest.clone());
+        save_setting(data.path(), SEEN_SETTING, &state.seen).unwrap();
+        let seen = State::load(data.path()).seen;
+        assert!(!notice.visible(Some(map), Some(map), false, &seen));
+        let later = MapNotice { newest: "6.5.14".into(), ..notice };
+        assert!(later.visible(Some(map), Some(map), false, &seen));
     }
 
     #[test]
