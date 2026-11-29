@@ -10,13 +10,31 @@ use iced::{
 impl App {
     pub(super) fn update_message(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
-            Message::UpdateChecked(Ok(release)) => {
-                self.updates.available = release.clone();
+            Message::CheckUpdates => {
+                let busy = self.updates.checking
+                    || self.updates.available.is_some()
+                    || self.updates.downloading
+                    || self.updates.ready.is_some();
+                if busy {
+                    return Some(Task::none());
+                }
+                self.updates.checking = true;
+                Some(Task::perform(updates::check(), Message::UpdateChecked))
+            }
+            Message::UpdateChecked(result) => {
+                self.updates.checking = false;
+                // Offline checks remain silent. Never replace an update in progress.
+                if let Ok(Some(release)) = result
+                    && !self.updates.downloading
+                    && self.updates.ready.is_none()
+                    && self.updates.dismissed.as_deref() != Some(release.version.as_str())
+                {
+                    self.updates.available = Some(release.clone());
+                }
                 Some(Task::none())
             }
-            Message::UpdateChecked(Err(_)) => Some(Task::none()), // Offline starts remain silent.
             Message::DismissUpdate if !self.updates.downloading && self.updates.ready.is_none() => {
-                self.updates.available = None;
+                self.updates.dismissed = self.updates.available.take().map(|r| r.version);
                 self.updates.error = None;
                 Some(Task::none())
             }
@@ -39,7 +57,19 @@ impl App {
                     Ok(download) => {
                         self.updates.ready = Some(download.clone());
                         self.updates.resume = self.hosting_requested;
+                        if self.in_game && self.worker.is_some() {
+                            // Playing: close the dialog and install when the match ends.
+                            let version = self.updates.available.take().map(|r| r.version);
+                            let line = format!(
+                                "Update {} downloaded · installs when this match ends",
+                                version.unwrap_or_default()
+                            );
+                            self.log(&line);
+                            self.notify(Ok(()), &line);
+                            return Some(Task::none());
+                        }
                         if let Some(worker) = &self.worker {
+                            self.updates.stopping = true;
                             worker.send(ghost_reforged::hosting::Control::Stop);
                             self.hosting_status = "Stopping for update…".into();
                             Some(Task::none())
@@ -61,6 +91,7 @@ impl App {
         let Some(download) = self.updates.ready.take() else {
             return Task::none();
         };
+        self.updates.stopping = false;
         match updates::install(&download, &self.data_directory, self.updates.resume) {
             Ok(()) => iced::window::latest().and_then(iced::window::close),
             Err(error) => {
@@ -83,7 +114,11 @@ pub fn modal<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messag
     let mut content = column![
         text("Update available").size(23).color(p::GOLD),
         text(format!("GHost Reforged {}{}", release.version, if release.preview { " (preview)" } else { "" })).size(17),
-        text("Install the new version from GitHub? Your profiles are kept. Hosting resumes after the restart.").size(15),
+        text(if app.in_game {
+            "Install the new version from GitHub? You are in a match: it downloads now and installs when the match ends. Your profiles are kept and hosting resumes after the restart."
+        } else {
+            "Install the new version from GitHub? Your profiles are kept. Hosting resumes after the restart."
+        }).size(15),
     ].spacing(16);
     if let Some(error) = &app.updates.error {
         content = content.push(text(error).color(p::ERROR).size(13));

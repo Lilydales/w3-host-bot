@@ -30,6 +30,13 @@ pub struct State {
     pub ready: Option<Download>,
     pub resume: bool,
     pub error: Option<String>,
+    /// "Later" was clicked for this version; the periodic check does not ask again
+    /// until the launcher restarts or a newer version appears.
+    pub dismissed: Option<String>,
+    /// Hosting was asked to stop so the downloaded update can install.
+    pub stopping: bool,
+    /// A check is running.
+    pub checking: bool,
 }
 
 #[derive(Deserialize)]

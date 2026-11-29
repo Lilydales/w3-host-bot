@@ -8,6 +8,9 @@ use std::collections::VecDeque;
 pub struct Welcome {
     pub enabled: bool,
     pub message: String,
+    /// Direct Strike: also send "Name - Lv. X (N matches)" as its own line. Off by
+    /// default; use #{level} / #{matches} in the message instead.
+    pub level_line: bool,
 }
 
 impl Default for Welcome {
@@ -15,6 +18,7 @@ impl Default for Welcome {
         Self {
             enabled: true,
             message: "Welcome to this automatic lobby #{playername}, please type !help to see the different options".into(),
+            level_line: false,
         }
     }
 }
@@ -124,6 +128,7 @@ mod tests {
         let mut settings = Welcome {
             enabled: true,
             message: "Hi #{playername}".into(),
+            level_line: false,
         };
         assert_eq!(
             queue.next(&roster, &settings, 0).unwrap().payload["content"],

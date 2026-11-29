@@ -544,7 +544,11 @@ pub(super) fn run(
                 && let Some(lobby) = engine.owned_lobby(now)
                 && let Some(command) = announcements
                     .next(lobby, &engine.config.welcome, now)
-                    .or_else(|| ds.message(lobby, engine.config.welcome.enabled, now))
+                    .or_else(|| ds.message(
+                        lobby,
+                        engine.config.welcome.enabled || engine.config.welcome.level_line,
+                        now,
+                    ))
             {
                 client
                     .send(command.message, command.payload)

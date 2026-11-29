@@ -37,6 +37,8 @@ pub enum Field {
 #[derive(Debug, Clone)]
 pub enum Message {
     UpdateChecked(Result<Option<super::updates::Release>, String>),
+    /// Periodic update check (every minute).
+    CheckUpdates,
     InstallUpdate,
     DismissUpdate,
     UpdateDownloaded(Result<super::updates::Download, String>),
@@ -52,6 +54,8 @@ pub enum Message {
     Edit(Field, String),
     Command(ghost_reforged::commands::ChatCommand, bool),
     Welcome(bool),
+    /// Direct Strike: also send the "Name - Lv. X" line.
+    WelcomeLevelLine(bool),
     Rehost(bool),
     Private(bool),
     PlayerHost(bool),
@@ -511,6 +515,7 @@ impl App {
                     | Message::Animate(_)
                     | Message::PollHost
                     | Message::PollProcess
+                    | Message::CheckUpdates
                     | Message::ProcessObserved(_)
                     | Message::BattleNetObserved(_)
                     | Message::CloseRequested(_)
@@ -674,6 +679,18 @@ impl App {
                 if self.worker.is_none() && self.updates.ready.is_some() {
                     return self.install_ready();
                 }
+                // An approved update waits for the match to end, then stops hosting
+                // (before the next lobby) and installs.
+                if self.updates.ready.is_some()
+                    && !self.in_game
+                    && !self.updates.stopping
+                    && let Some(worker) = &self.worker
+                {
+                    self.updates.stopping = true;
+                    worker.send(Control::Stop);
+                    self.hosting_status = "Stopping for update…".into();
+                    self.log("Match over · installing the update now; hosting resumes after the restart.");
+                }
                 if self.worker.is_none()
                     && let Some(id) = self.closing.take()
                 {
@@ -705,6 +722,10 @@ impl App {
             }
             Message::Welcome(enabled) => {
                 self.form.profile.welcome.enabled = enabled;
+                self.apply_settings();
+            }
+            Message::WelcomeLevelLine(enabled) => {
+                self.form.profile.welcome.level_line = enabled;
                 self.apply_settings();
             }
             Message::Rehost(value) => {
@@ -917,6 +938,7 @@ impl App {
                 Subscription::none()
             },
             iced::time::every(Duration::from_secs(3)).map(|_| Message::PollProcess),
+            iced::time::every(Duration::from_secs(60)).map(|_| Message::CheckUpdates),
             if self.worker.is_some()
                 || (!self.hidden && self.preview.needs_poll())
                 || self.settings_due.is_some()

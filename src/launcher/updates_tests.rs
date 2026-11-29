@@ -80,6 +80,10 @@ fn failed_or_deferred_update_checks_do_not_change_hosting_intent() {
     assert!(app.updates.available.is_some());
     let _ = app.update(Message::DismissUpdate);
     assert!(app.updates.available.is_none());
+    // The minute check finds the same version again: "Later" is respected.
+    let again = select(&serde_json::to_vec(&vec![release("v9.0.0")]).unwrap(), "0.2.3").unwrap();
+    let _ = app.update(Message::UpdateChecked(Ok(again)));
+    assert!(app.updates.available.is_none());
     assert_eq!(app.hosting_status, "Lobby open");
 }
 

@@ -250,8 +250,8 @@ impl DsCheck {
                 );
                 self.kicks.push_back((name, now));
             } else {
-                // Your welcome message first (with #{level}/#{matches} filled in), then
-                // the level line unless the message already shows the level.
+                // Your welcome message (with #{level}/#{matches} filled in), plus the
+                // separate level line only when "Also send the level line" is on.
                 let welcome = &config.welcome;
                 let (level, matches) = match result.stats() {
                     Some(s) => (s.level.to_string(), s.matches.to_string()),
@@ -261,7 +261,7 @@ impl DsCheck {
                     self.messages
                         .push_back((name.clone(), welcome.render_with(&name, &level, &matches)));
                 }
-                if !welcome.enabled || !welcome.shows_level() {
+                if welcome.level_line && !(welcome.enabled && welcome.shows_level()) {
                     let text = announcement(&name, result);
                     self.messages.push_back((name, text));
                 }
@@ -423,9 +423,9 @@ mod tests {
         check.poll(&config, 1, &events, &mut announcements);
         let kicked: Vec<_> = check.kicks.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(kicked, ["Low#1", "Ghost#3"]);
-        // Welcome + level line, both for High#2.
-        assert_eq!(check.messages.len(), 2);
-        assert!(check.messages.iter().all(|(n, _)| n == "High#2"));
+        // Only the welcome (the level line is off by default).
+        assert_eq!(check.messages.len(), 1);
+        assert_eq!(check.messages[0].0, "High#2");
         assert!(received.try_iter().count() >= 3);
     }
 
@@ -436,10 +436,12 @@ mod tests {
         let mut announcements = Announcements::default();
         check.pending.insert("Ghost#3".into());
         check.sender.send(("Ghost#3".into(), Lookup::NotFound)).unwrap();
-        check.poll(&Config::default(), 1, &events, &mut announcements);
+        let mut config = Config::default();
+        config.welcome.level_line = true;
+        check.poll(&config, 1, &events, &mut announcements);
         assert!(check.kicks.is_empty());
         assert!(check.messages[0].1.contains("Ghost#3"), "the welcome comes first");
-        assert_eq!(check.messages[1].1, "Ghost#3 - Lv. N/A");
+        assert_eq!(check.messages[1].1, "Ghost#3 - Lv. N/A", "level line when switched on");
     }
 
     #[test]
@@ -450,6 +452,7 @@ mod tests {
             welcome: crate::welcome::Welcome {
                 enabled: true,
                 message: "Hi #{playername} (Lv #{level}, #{matches} games)".into(),
+                level_line: true,
             },
             ..Config::default()
         };

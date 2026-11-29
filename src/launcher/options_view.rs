@@ -44,8 +44,13 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         field("Message", &profile.welcome.message, Field::Welcome),
         muted(
             "Use #{playername} for the joining player's name. On Direct Strike maps you can \
-             also use #{level} and #{matches}; without #{level} the level is sent as a second line."
+             also use #{level} and #{matches}."
         ),
+        toggler(profile.welcome.level_line)
+            .label("Also send \"Name - Lv. X (N matches)\" as a separate line (Direct Strike)")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::WelcomeLevelLine),
         rule::horizontal(1),
         commands,
         rule::horizontal(1),

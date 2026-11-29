@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.29.0 - 2026-11-29
+
+### Changed
+- **Level line is optional.** On Direct Strike maps a joining player now gets only your welcome message. The extra "Name - Lv. X (N matches)" line is off by default; turn it on in Options → Welcome message → "Also send … as a separate line". `#{level}` / `#{matches}` in the message still work. `Welcome::level_line` (saved with the profile; older profiles load with it off).
+
+### Added
+- **Update check every minute** (before: only at launcher start). "Later" hides that version until the launcher restarts or a newer one appears.
+- **Update during a match**: "Update now" while playing downloads the update, closes the dialog and logs "Update … downloaded · installs when this match ends". When the match ends the bot stops hosting before the next lobby, installs, restarts and resumes hosting. Outside a match it updates right away as before.
+- Bumped the bot and Windows installer to 0.29.0. Not compiled in the editing environment.
+
 ## 0.28.1 - 2026-11-29
 
 ### Fixed
