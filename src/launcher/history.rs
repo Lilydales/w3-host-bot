@@ -2,6 +2,60 @@
 use std::{fmt::Write, path::Path, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use ghost_reforged::bans::BanList;
 
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Resolve the local calendar time in Windows, not in the SQLite DLL.
+#[cfg(windows)]
+fn local_stamp(epoch: u64) -> Result<String, String> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx},
+    };
+    const EPOCH_DIFF: u64 = 11_644_473_600;
+    let ticks = epoch.checked_add(EPOCH_DIFF).and_then(|secs| secs.checked_mul(10_000_000))
+        .ok_or("Timestamp is out of range.")?;
+    let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // Both output buffers live across the calls; a null timezone selects the active zone.
+    if unsafe { FileTimeToSystemTime(&file_time, &mut utc) } == 0
+        || unsafe { SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", local.wYear, local.wMonth,
+        local.wDay, local.wHour, local.wMinute, local.wSecond))
+}
+
+#[cfg(not(windows))]
+fn local_stamp(_: u64) -> Result<String, String> {
+    Err("Local history requires Windows.".into())
+}
+
+fn local_day(epoch: u64) -> Result<String, String> {
+    local_stamp(epoch).map(|stamp| stamp[..10].to_owned())
+}
+
+fn usage_query(
+    start: u64, end: u64, playing: bool,
+    day_for: impl Fn(u64) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    // The caller caps this window at 30 seconds. Convert each second so a
+    // checkpoint that crosses local midnight is credited to both dates.
+    let mut days = std::collections::BTreeMap::<String, u64>::new();
+    for tick in start..end {
+        *days.entry(day_for(tick)?).or_default() += 1;
+    }
+    if days.is_empty() { return Ok(None); }
+    let values = days.into_iter().map(|(day, seconds)| {
+        let in_game = if playing { seconds } else { 0 };
+        format!("({},{seconds},{in_game})", literal(&day))
+    }).collect::<Vec<_>>().join(",");
+    Ok(Some(include_str!("history_usage.sql").replace("{values}", &values)))
+}
+
 // Encode text as a hex literal so no player-controlled bytes become SQL syntax.
 fn literal(value: &str) -> String {
     let mut result = "CAST(X'".to_owned();
@@ -80,13 +134,14 @@ impl History {
         let Some(last) = self.checkpoint else { return false; };
         let elapsed = last.elapsed().as_secs();
         if elapsed == 0 || (!force && elapsed < 15) { return false; }
-        let end = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let end = unix_now();
         let start = end.saturating_sub(elapsed.min(30)); // Do not charge a long sleep as play.
-        let query = include_str!("history_usage.sql")
-            .replace("{start}", &start.to_string()).replace("{end}", &end.to_string())
-            .replace("{playing}", if self.active.is_some() { "1" } else { "0" });
         self.checkpoint = Some(last + Duration::from_secs(elapsed));
-        self.sql(&query).is_some()
+        match usage_query(start, end, self.active.is_some(), local_day) {
+            Ok(Some(query)) => self.sql(&query).is_some(),
+            Ok(None) => false,
+            Err(error) => { self.error = Some(format!("Resolve local usage date: {error}")); false }
+        }
     }
 
     pub fn stopped_hosting(&mut self, seconds: Option<u64>) {
@@ -97,7 +152,12 @@ impl History {
     pub fn game_started(&mut self, room: &str, map: &str, roster: &[String], own: Option<&str>) {
         if self.checkpoint.is_none() || self.active.is_some() || self.db.is_none() { return; }
         self.checkpoint(true);
-        let mut sql = format!("BEGIN; INSERT INTO matches(room,map,started) VALUES ({},{},datetime('now','localtime'));", literal(room), literal(map));
+        let started = match local_stamp(unix_now()) {
+            Ok(started) => started,
+            Err(error) => { self.error = Some(format!("Resolve local match start time: {error}")); return; }
+        };
+        let mut sql = format!("BEGIN; INSERT INTO matches(room,map,started) VALUES ({},{},{});",
+            literal(room), literal(map), literal(&started));
         for (name, me) in roster.iter().map(|name| (name.as_str(), false)).chain(own.into_iter().map(|name| (name, true))) {
             let _ = write!(sql, "INSERT OR REPLACE INTO roster SELECT max(id),{},{} FROM matches;", literal(name), u8::from(me));
         }
@@ -133,9 +193,14 @@ impl History {
     }
 
     pub fn refresh_days(&mut self) {
-        let Some(rows) = self.sql("WITH dates(day) AS (SELECT date('now','localtime') UNION SELECT day FROM daily_usage \
+        if self.db.is_none() { return; }
+        let today = match local_day(unix_now()) {
+            Ok(day) => day,
+            Err(error) => { self.error = Some(format!("Resolve today's local date: {error}")); return; }
+        };
+        let Some(rows) = self.sql(&format!("WITH dates(day) AS (SELECT {} UNION SELECT day FROM daily_usage \
             UNION SELECT substr(started,1,10) FROM matches) SELECT dates.day, coalesce(hosting_seconds,0), coalesce(playing_seconds,0), \
-            (SELECT count(*) FROM matches WHERE substr(started,1,10)=dates.day) FROM dates LEFT JOIN daily_usage USING(day) ORDER BY dates.day DESC")
+            (SELECT count(*) FROM matches WHERE substr(started,1,10)=dates.day) FROM dates LEFT JOIN daily_usage USING(day) ORDER BY dates.day DESC", literal(&today)))
         else { return; };
         self.days = rows.into_iter().map(|r| Day { date: r[0].clone(), hosting: r[1].parse().unwrap_or_default(),
             playing: r[2].parse().unwrap_or_default(), games: r[3].parse().unwrap_or_default() }).collect();
@@ -304,6 +369,10 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert!(h.error.is_none(), "Read match history: {:?}", h.error);
     assert_eq!(h.games.len(), 1);
     assert_eq!(h.games[0].room, "Host's #1");
+    assert_eq!(h.games[0].started.len(), 19);
+    let match_day = h.games[0].started[..10].to_owned();
+    h.refresh_days();
+    assert!(h.days.iter().any(|d| d.date == match_day && d.games == 1));
     h.selected = Some(id);
     let bans = dir.path().join("bans.json");
     h.refresh_players(&BanList::open(Some(&bans)));
@@ -311,4 +380,14 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert_eq!(h.players.len(), 2);
     assert!(h.players[0].own);
     assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn usage_counts_both_sides_of_local_midnight() {
+    let query = usage_query(98, 103, true, |tick| {
+        Ok(if tick < 100 { "2026-11-28" } else { "2026-11-29" }.into())
+    }).unwrap().unwrap();
+    assert!(query.contains(&format!("({},2,2)", literal("2026-11-28"))));
+    assert!(query.contains(&format!("({},3,3)", literal("2026-11-29"))));
 }
