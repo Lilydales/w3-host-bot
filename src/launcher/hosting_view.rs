@@ -946,9 +946,9 @@ fn stats_table_with<'a>(
         );
         let shown = if you { format!("{name} (you)") } else { name.clone() };
         // Name on one line (never wrapped under the numbers), details underneath.
-        let color = seats.and_then(|s| s.get(&name)).and_then(|(_, c)| *c);
+        let swatch = seats.and_then(|s| s.get(&name)).and_then(|(_, c)| *c);
         let mut line = row![
-            color_dot(color),
+            color_dot(swatch),
             column![
                 text(shown)
                     .size(14)

@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.28.1 - 2026-11-29
+
+### Fixed
+- **Build error E0277 in `hosting_view.rs`** (0.28.0 did not compile): the player-colour swatch variable shadowed the detail text colour in `stats_table_with`. Renamed to `swatch`.
+- Bumped the bot and Windows installer to 0.28.1. Not compiled in the editing environment.
+
 ## 0.28.0 - 2026-11-29
 
 ### Added
