@@ -546,7 +546,7 @@ pub(super) fn run(
                     .next(lobby, &engine.config.welcome, now)
                     .or_else(|| ds.message(
                         lobby,
-                        engine.config.welcome.enabled || engine.config.welcome.level_line,
+                        &engine.config.welcome,
                         now,
                     ))
             {

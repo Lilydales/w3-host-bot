@@ -391,6 +391,7 @@ fn live_settings_change_the_current_lobby_without_recreating_it() {
             enabled: true,
             message: "Hello #{playername}".into(),
             level_line: false,
+            whisper: false,
         },
         min_ds_level: 7,
         min_ds_matches: 40,

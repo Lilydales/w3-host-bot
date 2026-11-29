@@ -24,19 +24,10 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 - **Background music** (looping track while idle/in lobby). Needs a mixer (PlaySound plays one sound at a time, so music would cut off cues).
 - **Auto-login**: declined for now (plain-text password risk; Battle.net login is a web page). If revisited: Windows Credential Manager, and a protocol log of a real sign-in first.
 
-## Warcraft III executable findings (2026-11-29)
+## Warcraft III executable findings (3.0.1.24371)
 
-Source: static inspection of the x64 `Warcraft III.exe` (Windows file/product version `3.0.1.24371`, uploaded as `Warcraft III - Copy.txt`). SHA-256: `eb39ab298ae1d84d307aba4d400f2a7dbda2900a46964bb28aeba592f45fa97a`. The executable was not run. Offsets below are hexadecimal **file offsets for this exact binary**, not runtime addresses. Names are clues, not a verified API contract.
-
-| Lead | Evidence | What to verify before wiring it up |
-| --- | --- | --- |
-| **Private join welcome** | `SendWhisperMessage` (`0x280d798`) is distinct from `SendGameChatMessage` (`0x280d780`). Also found `whisper_inbound`, `whisper_outbound`, `whisper_error`, and `CChatCallbacks::InternalOnSendWhisperResult`. | Inspect or capture one legitimate native whisper in a private lobby. Confirm exact payload, recipient identifier/type and whether a non-friend joiner can receive it. Nearby `target`, `auroraId`, and `CHAT_USER_NOT_FRIEND` strings are not proof that the whisper handler uses those fields or enforces a friends-only rule. |
-| **Channel chat** | `ChatGetChannels` (`0x280d750`), `SendChatMessage` (`0x280d760`), `SendChatCommand` (`0x280d7b0`). | Verify channel selection and command payloads before adding opt-in lobby announcements. Do not treat slash commands in public lobby chat as a verified whisper path. |
-| **Match results and replay** | `GetGameInfo` (`0x2808350`), `GetGameScore` (`0x2808378`), `GetLastGameLaunched` (`0x28083b0`), `LoadRecentReplay` (`0x2808410`). | Verify request/reply shapes, when scores are ready, and whether replay lookup can identify the just-finished match. Do not assume `LoadRecentReplay` returns a file path; it may open playback. |
-| **Friends and invites** | `FriendsSendInvitation` (`0x2808250`), `FriendsGetFriends` (`0x28082d0`), `FriendsGetInvitations` (`0x28082a0`). | Check whether `FriendsSendInvitation` is a friend request or a game invitation before putting it behind a lobby button. |
-| **Reporting** | `ReportWhisper` (`0x2808a68`) is a standalone string. `SendLobbyReport` was seen in `CPlayerReportingV3Callbacks::SendLobbyReport` diagnostics, not verified as a WebUI command by this scan. | Keep these as investigation leads, not automatic actions. |
-
-**Whisper acceptance test:** send a harmless marker through the native game UI in a private lobby with a consenting non-friend and a third participant; verify only the intended recipient gets it. Keep only the redacted request/result shape if available. The bot's protocol log may see results but not the UI-originated request. If implemented later, preserve the custom welcome and optional level line, use private delivery for both in whisper mode, and skip delivery if there is no verified target. Never fall back to public chat in whisper mode. Current welcome behavior is unchanged.
+- Private chat: `SendWhisperMessage` (file offset `0x280d798`), `SendGameChatMessage` (`0x280d780`), `whisper_outbound`, `whisper_error`. The supplied legacy CBNET example queues `/w <user> <message>`; it does not establish a WebUI payload or delivery acknowledgement. Try the experimental `SendChatCommand` (`0x280d7b0`) with a harmless test welcome in a private lobby. Confirm the recipient sees it and a third player does not. Verify the exact JSON binding and a recipient-correlated rejection before adding a one-time public fallback for a player still present in the same lobby. Silence is not a rejection.
+- Other leads from static inspection: `ChatGetChannels` and `SendChatMessage` (channel selection), `GetGameInfo`, `GetGameScore`, `GetLastGameLaunched`, `LoadRecentReplay` (results/replays), and `FriendsGetFriends`, `FriendsSendInvitation`, `FriendsGetInvitations` (verify what kind of invite). `ReportWhisper` was found as a string; `SendLobbyReport` was seen in callback diagnostics, not verified as a WebUI command. Verify payload and behavior before use.
 
 ## Maintenance
 - **CI actions still `@v4`** in `.github/workflows/*.yml` (Node 20 warning). Move to `checkout@v6`, `cache@v5`, `upload-artifact@v6` (patch bump).

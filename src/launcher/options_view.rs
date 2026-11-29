@@ -41,6 +41,11 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .size(21)
             .text_size(14)
             .on_toggle(Message::Welcome),
+        toggler(profile.welcome.whisper)
+            .label("Whisper welcomes (/w, experimental)")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::WelcomeWhisper),
         field("Message", &profile.welcome.message, Field::Welcome),
         muted(
             "Use #{playername} for the joining player's name. On Direct Strike maps you can \

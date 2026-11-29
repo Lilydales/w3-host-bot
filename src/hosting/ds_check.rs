@@ -301,8 +301,8 @@ impl DsCheck {
     }
 
     /// The next stats line for a player who is still in the lobby, one per second.
-    pub fn message(&mut self, lobby: &Lobby, welcome_enabled: bool, now: u64) -> Option<Command> {
-        if !welcome_enabled {
+    pub fn message(&mut self, lobby: &Lobby, settings: &crate::welcome::Welcome, now: u64) -> Option<Command> {
+        if !settings.enabled && !settings.level_line {
             self.messages.clear();
             return None;
         }
@@ -315,11 +315,10 @@ impl DsCheck {
                 .iter()
                 .any(|p| p.name == name && p.slot_status == 2 && p.slot_type == 0 && !p.is_self)
             {
-                self.last_sent = Some(now);
-                return Some(Command::new(
-                    "SendGameChatMessage",
-                    json!({"content": chat_safe(&text)}),
-                ));
+                if let Some(command) = settings.delivery(&name, &chat_safe(&text)) {
+                    self.last_sent = Some(now);
+                    return Some(command);
+                }
             }
         }
         None
@@ -453,6 +452,7 @@ mod tests {
                 enabled: true,
                 message: "Hi #{playername} (Lv #{level}, #{matches} games)".into(),
                 level_line: true,
+                whisper: false,
             },
             ..Config::default()
         };

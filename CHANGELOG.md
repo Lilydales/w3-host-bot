@@ -7,10 +7,10 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
-## 0.29.1 - 2026-11-29
+## 0.30.0 - 2026-11-29
 
-### Documentation
-- Record Warcraft III 3.0.1.24371 executable findings in `NEXT.md`, including the whisper command name, open payload and private-delivery questions, and leads for chat, results, replay and friends. No bot behavior changes.
+### Added
+- Opt-in experimental `/w <user> <message>` for join welcomes and the optional Direct Strike level line. Public welcomes remain the default. Whisper mode tries WebUI `SendChatCommand` with a `command` string, not `SendGameChatMessage`; live compatibility is not verified. No automatic public retry without a confirmed, recipient-specific failure event.
 
 ## 0.29.0 - 2026-11-29
 
