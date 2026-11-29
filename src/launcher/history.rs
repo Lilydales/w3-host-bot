@@ -202,13 +202,6 @@ mod db {
         pub(super) fn exec(&self,_:&str)->Result<Vec<Vec<String>>,String> { unreachable!() }
     }
 }
-#[cfg(all(test,windows))]
-#[test]
-fn sqlite_imports_and_history_schema_work_on_windows() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = db::Db::open(&dir.path().join("history.sqlite3")).unwrap();
-    db.exec(SCHEMA).unwrap();
-    assert!(!db.exec(DAYS).unwrap().is_empty());
 
 #[cfg(all(test, windows))]
 #[test]

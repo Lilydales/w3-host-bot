@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.31.1 - 2026-11-29
+
+### Fixed
+- Remove an incomplete duplicate SQLite history test that prevented the Windows test binary from compiling. Keep the roster and early-ban persistence test.
+- Scope the Direct Strike `serde_json::json` import to tests to avoid an unused-import warning in the library build.
+
 ## 0.31.0 - 2026-11-29
 
 ### Added

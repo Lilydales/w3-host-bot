@@ -13,7 +13,6 @@ use crate::{
     protocol::{Command, Lobby},
     welcome::Announcements,
 };
-use serde_json::json;
 use std::{
     collections::{BTreeSet, VecDeque},
     sync::mpsc::{self, Receiver, Sender},
@@ -366,6 +365,7 @@ impl DsCheck {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use super::*;
     use crate::ds_report::DsStats;
 
