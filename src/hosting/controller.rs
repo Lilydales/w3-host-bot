@@ -54,6 +54,7 @@ pub(super) fn run(
     let mut activity = activity::ActivityTracker::default();
     let mut chat = super::chat::Chat::new(engine.config.stats_path.as_deref());
     let mut announcements = crate::welcome::Announcements::default();
+    let mut last_welcome_sent: Option<Instant> = None;
     let mut start_requested = None;
     let mut kick_requested: Option<(crate::commands::KickTarget, u64, kick::RefreshGate)> = None;
     let mut manual_kick = kick::PendingKick::default();
@@ -127,6 +128,28 @@ pub(super) fn run(
                 } else {
                     false
                 };
+            // The engine ticks while accepting a roster. Process new joins before allowing
+            // that tick to start the game, including joins on the last countdown tick.
+            let auto_start = engine.config.auto_start;
+            if auto_start && engine.config.welcome.enabled {
+                let current_lobby = engine.owned_lobby(now);
+                let roster_changed = event.as_ref().is_some_and(|event| {
+                    event["messageType"] == "GameLobbySetup"
+                        && serde_json::from_value::<crate::protocol::Lobby>(event["payload"].clone())
+                            .is_ok_and(|incoming| current_lobby.is_none_or(|current| {
+                                incoming.lobby_name != current.lobby_name
+                                    || incoming.start_signature() != current.start_signature()
+                            }))
+                });
+                let welcome_pending = current_lobby.is_some_and(|lobby| {
+                    announcements.has_pending(lobby) || ds.welcome_pending(lobby)
+                });
+                if roster_changed || welcome_pending
+                    || last_welcome_sent.is_some_and(|sent| welcome_read_time(sent.elapsed()))
+                {
+                    engine.config.auto_start = false;
+                }
+            }
             let mut commands = if repair_lobby {
                 Vec::new()
             } else {
@@ -138,6 +161,7 @@ pub(super) fn run(
                     now,
                 )
             };
+            engine.config.auto_start = auto_start;
             if let Some(notice) = engine.take_notice() {
                 let _ = tx.send(Event::Activity(Activity::Command(notice)));
             }
@@ -419,6 +443,7 @@ pub(super) fn run(
                         false
                     }
                     Activity::LobbyCreated(_) => {
+                        last_welcome_sent = None;
                         ds.reset();
                         false
                     }
@@ -553,6 +578,9 @@ pub(super) fn run(
                 client
                     .send(command.message, command.payload)
                     .map_err(|e| e.to_string())?;
+                if engine.config.welcome.enabled {
+                    last_welcome_sent = Some(Instant::now());
+                }
             }
             if !matches!(engine.phase, Phase::AwaitSignIn | Phase::Stopped(_)) {
                 game.hide()?;
@@ -636,6 +664,7 @@ pub(super) fn run(
         slot_edit = Default::default();
         observer_trim = Default::default();
         ds.reset();
+        last_welcome_sent = None;
         end_watch = Default::default();
         chat.reset();
         deferred_controls
@@ -680,4 +709,15 @@ fn limit_reached(engine: &Engine, tx: &Sender<Event>) {
     };
     status(tx, line);
     let _ = tx.send(Event::Activity(Activity::Command(line.into())));
+}
+
+fn welcome_read_time(elapsed: Duration) -> bool {
+    elapsed < Duration::from_secs(2)
+}
+
+#[cfg(test)]
+#[test]
+fn welcome_read_time_requires_two_full_seconds() {
+    assert!(welcome_read_time(Duration::from_millis(1999)));
+    assert!(!welcome_read_time(Duration::from_secs(2)));
 }

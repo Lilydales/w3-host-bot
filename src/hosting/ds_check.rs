@@ -300,6 +300,15 @@ impl DsCheck {
         });
     }
 
+    /// Only wait for guests still present, not stale results from the previous roster.
+    pub(super) fn welcome_pending(&self, lobby: &Lobby) -> bool {
+        lobby.players.iter().any(|p| {
+            p.slot_status == 2 && p.slot_type == 0 && !p.is_self
+                && (self.pending.contains(&p.name)
+                    || self.messages.iter().any(|(name, _)| name == &p.name))
+        })
+    }
+
     /// The next stats line for a player who is still in the lobby, one per second.
     pub fn message(&mut self, lobby: &Lobby, settings: &crate::welcome::Welcome, now: u64) -> Option<Command> {
         if !settings.enabled && !settings.level_line {
@@ -315,10 +324,8 @@ impl DsCheck {
                 .iter()
                 .any(|p| p.name == name && p.slot_status == 2 && p.slot_type == 0 && !p.is_self)
             {
-                if let Some(command) = settings.delivery(&name, &chat_safe(&text)) {
-                    self.last_sent = Some(now);
-                    return Some(command);
-                }
+                self.last_sent = Some(now);
+                return Some(settings.delivery(&chat_safe(&text)));
             }
         }
         None

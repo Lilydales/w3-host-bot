@@ -11,7 +11,8 @@ pub struct Welcome {
     /// Direct Strike: also send "Name - Lv. X (N matches)" as its own line. Off by
     /// default; use #{level} / #{matches} in the message instead.
     pub level_line: bool,
-    /// Opt in to the experimental Warcraft III slash-command route.
+    /// Read old profiles without re-enabling the retired whisper experiment.
+    #[serde(skip_serializing)]
     pub whisper: bool,
 }
 
@@ -37,30 +38,8 @@ impl Welcome {
         Ok(())
     }
 
-    /// Deliver only via the selected route. Do not retry an unacknowledged whisper
-    /// as public chat: writing a WebSocket frame does not confirm delivery.
-    pub(crate) fn delivery(&self, player: &str, text: &str) -> Option<Command> {
-        if !self.whisper {
-            return Some(Command::new("SendGameChatMessage", json!({"content": text})));
-        }
-        // A recipient must be one token, with no command delimiters.
-        if player.is_empty() || player.len() > 64
-            || !player.chars().all(|c| c.is_alphanumeric() || matches!(c, '#' | '_' | '-'))
-        {
-            return None;
-        }
-        let prefix = format!("/w {player} ");
-        let body: String = text.chars().filter(|c| !c.is_control()).collect();
-        let body = body.trim();
-        let mut end = body.len().min(240 - prefix.len());
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end == 0 {
-            return None;
-        }
-        // Experimental WebUI binding. Do not send /w through public game chat.
-        Some(Command::new("SendChatCommand", json!({"command": format!("{prefix}{}", &body[..end])})))
+    pub(crate) fn delivery(&self, text: &str) -> Command {
+        Command::new("SendGameChatMessage", json!({"content": text}))
     }
 
     fn render(&self, player: &str) -> String {
@@ -105,6 +84,12 @@ pub struct Announcements {
 }
 
 impl Announcements {
+    pub(crate) fn has_pending(&self, lobby: &Lobby) -> bool {
+        self.queue.iter().any(|name| lobby.players.iter().any(|p| {
+            p.name == *name && p.slot_status == 2 && p.slot_type == 0 && !p.is_self
+        }))
+    }
+
     pub fn joined(&mut self, player: &str) {
         if self.queue.len() < 24 && !self.queue.iter().any(|name| name == player) {
             self.queue.push_back(player.into());
@@ -129,10 +114,8 @@ impl Announcements {
                 .iter()
                 .any(|p| p.name == name && p.slot_status == 2 && p.slot_type == 0 && !p.is_self)
             {
-                if let Some(command) = settings.delivery(&name, &settings.render(&name)) {
-                    self.last_sent = Some(now);
-                    return Some(command);
-                }
+                self.last_sent = Some(now);
+                return Some(settings.delivery(&settings.render(&name)));
             }
         }
         None
@@ -144,21 +127,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn welcome_whispers_use_the_command_route_and_reject_unsafe_recipients() {
-        let mut settings: Welcome = serde_json::from_value(json!({"enabled": true})).unwrap();
-        assert!(!settings.whisper);
-        let public = settings.delivery("Guest#42", "Welcome!").unwrap();
-        assert_eq!(public.message, "SendGameChatMessage");
-        assert_eq!(public.payload["content"], "Welcome!");
-        settings.whisper = true;
-        let whisper = settings.delivery("Guest#42", "Welcome!").unwrap();
-        assert_eq!(whisper.message, "SendChatCommand");
-        assert_eq!(whisper.payload["command"], "/w Guest#42 Welcome!");
-        assert!(settings.delivery("Guest#42 /command", "Welcome!").is_none());
-        assert!(settings.delivery("Guest#42", " ").is_none());
-        let capped = settings.delivery("Guest#42", &"é".repeat(200)).unwrap();
-        assert!(capped.payload["command"].as_str().unwrap().len() <= 240);
+    fn old_whisper_profiles_use_lobby_chat() {
+        let settings: Welcome = serde_json::from_value(json!({"whisper": true})).unwrap();
+        let command = settings.delivery("Welcome!");
+        assert_eq!(command.message, "SendGameChatMessage");
+        assert_eq!(command.payload["content"], "Welcome!");
+        assert!(serde_json::to_value(settings).unwrap().get("whisper").is_none());
     }
+
     #[test]
     fn joins_use_live_text_once_and_leave_cancels_pending_messages() {
         let roster: Lobby = serde_json::from_value(json!({"isHost":true,"lobbyName":"Test #1","mapData":{"mapPath":"map.w3x"},"players":[

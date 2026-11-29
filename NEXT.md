@@ -26,7 +26,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 
 ## Warcraft III executable findings (3.0.1.24371)
 
-- Private chat: `SendWhisperMessage` (file offset `0x280d798`), `SendGameChatMessage` (`0x280d780`), `whisper_outbound`, `whisper_error`. The supplied legacy CBNET example queues `/w <user> <message>`; it does not establish a WebUI payload or delivery acknowledgement. Try the experimental `SendChatCommand` (`0x280d7b0`) with a harmless test welcome in a private lobby. Confirm the recipient sees it and a third player does not. Verify the exact JSON binding and a recipient-correlated rejection before adding a one-time public fallback for a player still present in the same lobby. Silence is not a rejection.
+- **Whisper limitation (player test):** `/w` did not reach non-friends. Automatic join welcomes use lobby chat again, including profiles that previously enabled whisper. Native leads for future friend-only use: `SendWhisperMessage` (`0x280d798`), `SendChatCommand` (`0x280d7b0`), `whisper_outbound`, `whisper_error`. Confirm WebUI payload and recipient-specific results before using these; the legacy CBNET `/w <user> <message>` queue alone does not confirm delivery.
 - Other leads from static inspection: `ChatGetChannels` and `SendChatMessage` (channel selection), `GetGameInfo`, `GetGameScore`, `GetLastGameLaunched`, `LoadRecentReplay` (results/replays), and `FriendsGetFriends`, `FriendsSendInvitation`, `FriendsGetInvitations` (verify what kind of invite). `ReportWhisper` was found as a string; `SendLobbyReport` was seen in callback diagnostics, not verified as a WebUI command. Verify payload and behavior before use.
 
 ## Maintenance

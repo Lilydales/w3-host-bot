@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.30.1 - 2026-11-29
+
+### Fixed
+- Process joins and send queued welcomes before auto-starting, with at least two seconds between sending the last welcome and starting the game. Existing countdown and readiness checks still apply; manual starts are unchanged.
+- Retire experimental whisper welcomes after a player test showed non-friends did not receive them. Existing profiles load normally and use lobby chat. Record the limitation in `NEXT.md`.
+
 ## 0.30.0 - 2026-11-29
 
 ### Added

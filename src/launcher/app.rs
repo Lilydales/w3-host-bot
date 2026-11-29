@@ -56,7 +56,6 @@ pub enum Message {
     Welcome(bool),
     /// Direct Strike: also send the "Name - Lv. X" line.
     WelcomeLevelLine(bool),
-    WelcomeWhisper(bool),
     Rehost(bool),
     Private(bool),
     PlayerHost(bool),
@@ -723,10 +722,6 @@ impl App {
             }
             Message::Welcome(enabled) => {
                 self.form.profile.welcome.enabled = enabled;
-                self.apply_settings();
-            }
-            Message::WelcomeWhisper(enabled) => {
-                self.form.profile.welcome.whisper = enabled;
                 self.apply_settings();
             }
             Message::WelcomeLevelLine(enabled) => {
