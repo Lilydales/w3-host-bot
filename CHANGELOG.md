@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.31.2 - 2026-11-29
+
+### Fixed
+- Remove the mandatory startup import of `winsqlite3.dll`. History loads the Windows system SQLite library at runtime and reports an error in the History tab if it cannot load it or resolve the required exports. Hosting and the ban list do not require SQLite. Existing database schema and files are unchanged.
+- The SQLite persistence test runs when the system library is present; only a module-not-found result bypasses that test. CI still runs the launcher suite.
+
 ## 0.31.1 - 2026-11-29
 
 ### Fixed

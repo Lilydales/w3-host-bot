@@ -150,18 +150,82 @@ impl History {
 }
 #[cfg(windows)]
 mod db {
-    use std::{ffi::{CStr,CString,c_char,c_int,c_void},path::Path,ptr};
-    type Callback = unsafe extern "C" fn(*mut c_void,c_int,*mut *mut c_char,*mut *mut c_char)->c_int;
-    #[link(name="winsqlite3.dll",kind="raw-dylib")]
-    unsafe extern "C" {
-        fn sqlite3_open_v2(name:*const c_char, out:*mut *mut c_void, flags:c_int, vfs:*const c_char)->c_int;
-        fn sqlite3_close(db:*mut c_void)->c_int;
-        fn sqlite3_exec(db:*mut c_void,sql:*const c_char,cb:Option<Callback>,arg:*mut c_void,err:*mut *mut c_char)->c_int;
-        fn sqlite3_errmsg(db:*mut c_void)->*const c_char;
-        fn sqlite3_busy_timeout(db:*mut c_void,ms:c_int)->c_int;
+    use std::{ffi::{CStr, CString, c_char, c_int, c_void}, io, path::Path, ptr};
+    use windows_sys::Win32::{
+        Foundation::{FreeLibrary, HMODULE},
+        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+    };
+
+    type Callback = unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int;
+    type Open = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
+    type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Exec = unsafe extern "C" fn(*mut c_void, *const c_char, Option<Callback>, *mut c_void, *mut *mut c_char) -> c_int;
+    type ErrorMessage = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type BusyTimeout = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+
+    struct Library(HMODULE);
+    impl Library {
+        fn load() -> io::Result<Self> {
+            let name: Vec<u16> = "winsqlite3.dll".encode_utf16().chain(Some(0)).collect();
+            // Do not load a similarly named DLL from the executable directory or PATH.
+            let module = unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if module.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(module)) }
+        }
     }
-    pub(super) struct Db(*mut c_void);
-    impl Drop for Db { fn drop(&mut self) { if !self.0.is_null() { unsafe { sqlite3_close(self.0); } } } }
+    impl Drop for Library {
+        fn drop(&mut self) { unsafe { FreeLibrary(self.0); } }
+    }
+
+    struct Api {
+        _library: Library,
+        open: Open,
+        close: Close,
+        exec: Exec,
+        error_message: ErrorMessage,
+        busy_timeout: BusyTimeout,
+    }
+    impl Api {
+        fn load() -> Result<Self, String> {
+            let library = Library::load().map_err(|e| format!("History unavailable: could not load Windows SQLite (winsqlite3.dll): {e}"))?;
+            macro_rules! symbol {
+                ($name:literal, $signature:ty) => {{
+                    let address = unsafe { GetProcAddress(library.0, concat!($name, "\0").as_ptr()) }
+                        .ok_or(concat!("History unavailable: Windows SQLite is missing ", $name))?;
+                    // Each signature matches the corresponding SQLite C API export.
+                    unsafe { std::mem::transmute::<_, $signature>(address) }
+                }};
+            }
+            Ok(Self {
+                open: symbol!("sqlite3_open_v2", Open),
+                close: symbol!("sqlite3_close", Close),
+                exec: symbol!("sqlite3_exec", Exec),
+                error_message: symbol!("sqlite3_errmsg", ErrorMessage),
+                busy_timeout: symbol!("sqlite3_busy_timeout", BusyTimeout),
+                _library: library,
+            })
+        }
+    }
+
+    pub(super) struct Db(*mut c_void, Api);
+    impl Drop for Db {
+        fn drop(&mut self) {
+            // Close the connection before its API table releases the module.
+            if !self.0.is_null() { unsafe { (self.1.close)(self.0); } }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn available_for_test() -> bool {
+        match Library::load() {
+            Ok(_) => true,
+            Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_MOD_NOT_FOUND as i32) => {
+                eprintln!("SQLite persistence test not run: system winsqlite3.dll unavailable ({e})");
+                false
+            }
+            Err(e) => panic!("Could not load system SQLite: {e}"),
+        }
+    }
+
     unsafe extern "C" fn collect(arg:*mut c_void,n:c_int,values:*mut *mut c_char,_:*mut *mut c_char)->c_int {
         // Both pointers are valid only for this synchronous sqlite3_exec callback.
         let rows = unsafe { &mut *arg.cast::<Vec<Vec<String>>>() };
@@ -173,22 +237,22 @@ mod db {
     impl Db {
         pub(super) fn open(path:&Path)->Result<Self,String> {
             let path = CString::new(path.to_string_lossy().as_bytes()).map_err(|e|e.to_string())?;
-            let mut db = Self(ptr::null_mut());
-            let code = unsafe { sqlite3_open_v2(path.as_ptr(),&mut db.0,2|4,ptr::null()) };
+            let mut db = Self(ptr::null_mut(), Api::load()?);
+            let code = unsafe { (db.1.open)(path.as_ptr(), &mut db.0, 2 | 4, ptr::null()) };
             db.check(code)?;
-            unsafe { sqlite3_busy_timeout(db.0,75); }
+            db.check(unsafe { (db.1.busy_timeout)(db.0, 75) })?;
             db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
             Ok(db)
         }
         fn check(&self,code:c_int)->Result<(),String> {
             if code == 0 { return Ok(()); }
             if self.0.is_null() { return Err(format!("SQLite error {code}")); }
-            Err(unsafe { CStr::from_ptr(sqlite3_errmsg(self.0)) }.to_string_lossy().into_owned())
+            Err(unsafe { CStr::from_ptr((self.1.error_message)(self.0)) }.to_string_lossy().into_owned())
         }
         pub(super) fn exec(&self,sql:&str)->Result<Vec<Vec<String>>,String> {
             let sql = CString::new(sql).map_err(|e|e.to_string())?;
             let mut rows = Vec::<Vec<String>>::new();
-            self.check(unsafe { sqlite3_exec(self.0,sql.as_ptr(),Some(collect),
+            self.check(unsafe { (self.1.exec)(self.0,sql.as_ptr(),Some(collect),
                 (&mut rows as *mut Vec<Vec<String>>).cast(),ptr::null_mut()) })?;
             Ok(rows)
         }
@@ -206,6 +270,7 @@ mod db {
 #[cfg(all(test, windows))]
 #[test]
 fn history_persists_roster_and_reason_after_reopen() {
+    if !db::available_for_test() { return; }
     let dir = tempfile::tempdir().unwrap();
     let mut h = History::open(dir.path());
     h.started_hosting();
