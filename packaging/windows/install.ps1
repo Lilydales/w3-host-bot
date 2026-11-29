@@ -17,9 +17,11 @@ if (@(Get-Process -Name 'ghost-reforged' -ErrorAction SilentlyContinue |
     throw 'Close GHost Reforged before updating it.'
 }
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
+$docs = Join-Path $destination 'GHost Reforged docs'
+New-Item -ItemType Directory -Force -Path $docs | Out-Null
 foreach ($file in $files) {
     $source = Join-Path $PSScriptRoot $file
-    $target = Join-Path $destination $file
+    $target = if ($file -eq 'ghost-reforged.exe') { $executable } else { Join-Path $docs $file }
     if ([IO.Path]::GetFullPath($source) -ine [IO.Path]::GetFullPath($target)) {
         Copy-Item -LiteralPath $source -Destination $target -Force
     }

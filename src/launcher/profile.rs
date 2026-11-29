@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+fn daily_match_numbers_default() -> bool { true }
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -12,6 +14,8 @@ pub struct Profile {
     #[serde(default)]
     pub automatic_name: bool,
     pub next_number: u32,
+    #[serde(default = "daily_match_numbers_default")]
+    pub daily_match_numbers: bool,
     pub players: u8,
     pub countdown: u16,
     #[serde(default = "private_by_default", skip_serializing)]
@@ -176,6 +180,7 @@ impl Default for Profile {
             lobby_pattern: "Game #{n}".into(),
             automatic_name: true,
             next_number: 1,
+            daily_match_numbers: true,
             players: 4,
             countdown: 0,
             auto_start: true,

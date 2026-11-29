@@ -60,7 +60,9 @@ try {
     $expectedHash = (Get-FileHash -LiteralPath (Join-Path $release 'ghost-reforged.exe')).Hash
     Assert-True ((Get-FileHash -LiteralPath $installedExe).Hash -eq $expectedHash) 'Installed executable differs from release.'
     foreach ($name in @('README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt')) {
-        Assert-True (Test-Path -LiteralPath (Join-Path $destination $name)) "Missing installed file: $name."
+        $docs = Join-Path $destination 'GHost Reforged docs'
+        Assert-True (Test-Path -LiteralPath (Join-Path $docs $name) -PathType Leaf) "Missing installed documentation: $name."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $destination $name))) "Documentation was placed next to the executable: $name."
     }
     $sentinel = Join-Path $destination 'profiles.json'
     [IO.File]::WriteAllText($sentinel, '{"preserve":true}')

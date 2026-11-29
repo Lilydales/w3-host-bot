@@ -1,4 +1,3 @@
-use super::app::Page;
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(170);
@@ -67,7 +66,6 @@ impl Tween {
 pub struct Motion {
     pub now: Instant,
     pub page: Tween,
-    pub pending_page: Option<Page>,
     pub modal: Tween,
     pub menus: [Tween; 28],
 }
@@ -80,7 +78,6 @@ impl Default for Motion {
         Self {
             now,
             page,
-            pending_page: None,
             modal: Tween::settled(0.0),
             menus: [Tween::settled(0.0); 28],
         }
@@ -88,30 +85,18 @@ impl Default for Motion {
 }
 
 impl Motion {
-    pub fn navigate(&mut self, current: Page, next: Page) {
+    pub fn navigate(&mut self, now: Instant) {
+        self.now = now;
         self.close_menus();
-        if current == next {
-            self.pending_page = None;
-            self.page.target(1.0, Instant::now());
-        } else {
-            self.pending_page = Some(next);
-            self.page.target(0.0, Instant::now());
-        }
+        self.page = Tween::settled(1.0);
     }
 
-    pub fn tick(&mut self, now: Instant) -> Option<Page> {
+    pub fn tick(&mut self, now: Instant) {
         self.now = now;
-        if self.pending_page.is_some() && !self.page.active(now) {
-            let page = self.pending_page.take();
-            self.page.target(1.0, now);
-            return page;
-        }
-        None
     }
 
     pub fn active(&self) -> bool {
-        self.pending_page.is_some()
-            || self.page.active(self.now)
+        self.page.active(self.now)
             || self.modal.active(self.now)
             || self.menus.iter().any(|t| t.active(self.now))
     }
@@ -151,13 +136,10 @@ mod tests {
     }
 
     #[test]
-    fn fast_navigation_finishes_on_the_latest_page() {
+    fn switching_tabs_settles_the_page_without_waiting_for_ticks() {
         let mut motion = Motion::default();
-        motion.navigate(Page::Hosting, Page::Options);
-        motion.navigate(Page::Hosting, Page::Profiles);
-        let now = Instant::now() + DURATION;
-        assert_eq!(motion.tick(now), Some(Page::Profiles));
-        motion.tick(now + DURATION);
+        motion.navigate(Instant::now());
+        assert_eq!(motion.page.value(motion.now), 1.0);
         assert!(!motion.active());
     }
 }

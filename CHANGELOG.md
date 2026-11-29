@@ -7,6 +7,15 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.32.0 - 2026-11-30
+
+### Added
+- History shows a Today summary of games started as a player and in-game time only. Daily match numbers are on by default and reset by local start date. Turning them off restores the original room-only labels. Room naming and reservation counters are unchanged.
+
+### Changed
+- Main tabs switch immediately, without the full-page exit and entry slides. Drop-down and preview animations are unchanged.
+- Installer places the README and licence files in `GHost Reforged docs` rather than alongside the executable. Existing loose files are not moved or deleted.
+
 ## 0.31.4 - 2026-11-29
 
 ### Fixed

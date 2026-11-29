@@ -131,6 +131,7 @@ pub enum Message {
     ChatInput(String),
     ChatSend,
     PlaySounds(bool),
+    DailyMatchNumbers(bool),
     /// Close dialog (X button): minimise to tray, quit, or cancel.
     CloseToTray,
     CloseQuit,
@@ -570,11 +571,7 @@ impl App {
             }
             Message::PollBackdrop => self.backdrop.poll(),
             Message::WindowFocus(focused) => self.focused = focused && !self.hidden,
-            Message::Animate(now) => {
-                if let Some(page) = self.motion.tick(now) {
-                    self.page = page;
-                }
-            }
+            Message::Animate(now) => self.motion.tick(now),
             Message::Menu(menu) => self.motion.toggle_menu(menu),
             Message::DismissMenus => self.motion.close_menus(),
             Message::OpenPreview => {
@@ -704,7 +701,8 @@ impl App {
             }
             Message::Page(page) => {
                 if page == Page::History { self.refresh_history(); }
-                self.motion.navigate(self.page, page);
+                self.motion.navigate(Instant::now());
+                self.page = page;
             }
             Message::History(command) => self.history_action(command),
             Message::Edit(field, value) => {
@@ -770,6 +768,16 @@ impl App {
                 {
                     worker.send(Control::Chat(text));
                     self.chat_input.clear();
+                }
+            }
+            Message::DailyMatchNumbers(value) => {
+                let previous = self.form.profile.daily_match_numbers;
+                self.form.profile.daily_match_numbers = value;
+                if let Err(error) = self.save() {
+                    self.form.profile.daily_match_numbers = previous;
+                    self.history.notice = error;
+                } else {
+                    self.history.notice.clear();
                 }
             }
             Message::PlaySounds(value) => {

@@ -1,6 +1,6 @@
 use super::{app::{App, Message, Page}, journal::duration, palette as p, widgets::action};
 use ghost_reforged::bans::BanList;
-use iced::{Element, Fill, widget::{column, container, row, scrollable, text, text_input}};
+use iced::{Element, Fill, widget::{column, container, row, scrollable, text, text_input, toggler}};
 
 #[derive(Debug, Clone)]
 pub enum HistoryAction {
@@ -104,9 +104,14 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
         games = games.push(text("No matching games. History starts when you play your first match with this build.").size(14));
     }
     for game in &h.games {
+        let title = if app.form.profile.daily_match_numbers {
+            format!("Match #{} | {}", game.daily_number, game.room)
+        } else {
+            game.room.clone()
+        };
         let seconds = game.duration.map(duration).unwrap_or_default();
         games = games.push(row![
-            column![text(&game.room).size(16), text(format!("{} | {} | {} {}", game.started, game.map, game.state, seconds)).size(13)].width(Fill),
+            column![text(title).size(16), text(format!("{} | {} | {} {}", game.started, game.map, game.state, seconds)).size(13)].width(Fill),
             action(if h.selected == Some(game.id) { "Selected" } else { "Roster" }, msg(HistoryAction::Select(game.id)), h.selected != Some(game.id)),
         ].spacing(8));
     }
@@ -141,7 +146,19 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
         scrollable(games).height(Fill),
         row![action("Newer", msg(HistoryAction::Newer), h.page > 0), text(format!("Page {}", h.page + 1)).size(14), action("Older", msg(HistoryAction::Older), h.more)].spacing(8)
     ].spacing(8).height(Fill).width(Fill);
-    let mut body = column![text("Daily usage (local time)").size(20), scrollable(days).height(88)].spacing(9);
+    let today = h.days.iter().find(|day| Some(day.date.as_str()) == h.today.as_deref());
+    let summary = today.map_or_else(|| "Today: play totals unavailable".to_owned(), |day| {
+        format!("Today: {} {} | {} in game", day.games,
+            if day.games == 1 { "game" } else { "games" }, duration(day.playing))
+    });
+    let mut body = column![
+        text(summary).size(22).color(p::GOLD),
+        toggler(app.form.profile.daily_match_numbers)
+            .label("Number recorded matches from #1 each day")
+            .on_toggle(Message::DailyMatchNumbers),
+        text("Daily usage (local time)").size(16),
+        scrollable(days).height(64)
+    ].spacing(8);
     if let Some(error) = &h.error {
         body = body.push(text(format!("History storage: {error}")).size(14).color(p::ERROR));
     }

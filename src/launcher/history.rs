@@ -66,6 +66,7 @@ fn literal(value: &str) -> String {
 
 pub(super) struct Game {
     pub id: i64,
+    pub daily_number: u64,
     pub room: String,
     pub map: String,
     pub started: String,
@@ -94,6 +95,7 @@ pub(super) struct History {
     pub more: bool,
     pub games: Vec<Game>,
     pub days: Vec<Day>,
+    pub today: Option<String>,
     pub selected: Option<i64>,
     pub players: Vec<Player>,
     pub pending_ban: Option<String>,
@@ -202,6 +204,7 @@ impl History {
             UNION SELECT substr(started,1,10) FROM matches) SELECT dates.day, coalesce(hosting_seconds,0), coalesce(playing_seconds,0), \
             (SELECT count(*) FROM matches WHERE substr(started,1,10)=dates.day) FROM dates LEFT JOIN daily_usage USING(day) ORDER BY dates.day DESC", literal(&today)))
         else { return; };
+        self.today = Some(today);
         self.days = rows.into_iter().map(|r| Day { date: r[0].clone(), hosting: r[1].parse().unwrap_or_default(),
             playing: r[2].parse().unwrap_or_default(), games: r[3].parse().unwrap_or_default() }).collect();
     }
@@ -209,13 +212,16 @@ impl History {
     pub fn refresh_games(&mut self) {
         let needle = literal(self.filter.trim());
         let offset = u64::from(self.page) * 20;
-        let Some(rows) = self.sql(&format!("SELECT id,room,map,started,duration,state FROM matches m \
+        let Some(rows) = self.sql(&format!("SELECT id,room,map,started,duration,state, \
+            (SELECT count(*) FROM matches earlier WHERE earlier.id <= m.id \
+                AND substr(earlier.started,1,10)=substr(m.started,1,10)) FROM matches m \
             WHERE {needle}='' OR instr(lower(room),lower({needle}))>0 OR EXISTS (SELECT 1 FROM roster r \
             WHERE r.match_id=m.id AND instr(lower(r.player),lower({needle}))>0) ORDER BY id DESC LIMIT 21 OFFSET {offset}"))
         else { return; };
         self.more = rows.len() > 20;
         self.games = rows.into_iter().take(20).filter_map(|r| Some(Game { id: r[0].parse().ok()?, room: r[1].clone(),
-            map: r[2].clone(), started: r[3].clone(), duration: r[4].parse().ok(), state: r[5].clone() })).collect();
+            map: r[2].clone(), started: r[3].clone(), duration: r[4].parse().ok(), state: r[5].clone(),
+            daily_number: r[6].parse().unwrap_or_default() })).collect();
     }
 
     pub fn refresh_players(&mut self, bans: &BanList) {

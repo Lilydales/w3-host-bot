@@ -38,3 +38,10 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 ## Match history
 
 - To transfer usage and matches, close the launcher and copy `history.sqlite3` from the active data directory. Existing `bans.json` is separate. History is collected from v0.31.0 onwards; no backfill. Future options: weekly summary and export.
+
+## Direct Strike map updater and W3C-style rules (planned)
+
+- Direct Strike only. Identify the selected local `.w3x` version from the map's metadata, compare it against a maintainer-approved release source for the same variant, and show both versions. Do not equate the W3Champions stats patch with the map version.
+- Offer an explicit download, stage it separately, verify its hash where available and open the MPQ archive before exposing it as a selectable map. Keep the current map and settings intact on any failure.
+- With the exact rules and permission to modify the map confirmed, patch only `war3map.j` in a separately named copy. Check the original file hash and expected script anchors before editing. Reject a version we do not recognise, validate the revised JASS, and test the copy in a private lobby before selecting it for hosting. Never overwrite the original or publish the modified map automatically.
+- Inputs needed: trusted map release source, example `.w3x`, and the exact W3C-style gameplay changes to apply. Keep lobby-only rules in the bot where possible.
