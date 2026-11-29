@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.31.3 - 2026-11-29
+
+### Fixed
+- Report which History database operation failed, including the underlying SQLite error. The Windows persistence test now reports database errors instead of panicking on an empty match ID and still checks the saved roster and early-ban reason. No schema or ban-rule changes.
+
 ## 0.31.2 - 2026-11-29
 
 ### Fixed

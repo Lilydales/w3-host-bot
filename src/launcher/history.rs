@@ -52,11 +52,15 @@ pub(super) struct History {
 
 impl History {
     pub fn open(directory: &Path) -> Self {
-        let opened = db::Db::open(&directory.join("history.sqlite3")).and_then(|db| {
-            db.exec(include_str!("history.sql"))?;
-            db.exec("UPDATE matches SET state='Interrupted' WHERE state='In progress'")?;
-            Ok(db)
-        });
+        let opened = db::Db::open(&directory.join("history.sqlite3"))
+            .map_err(|error| format!("Open history database: {error}"))
+            .and_then(|db| {
+                db.exec(include_str!("history.sql"))
+                    .map_err(|error| format!("Initialise history schema: {error}"))?;
+                db.exec("UPDATE matches SET state='Interrupted' WHERE state='In progress'")
+                    .map_err(|error| format!("Recover interrupted matches: {error}"))?;
+                Ok(db)
+            });
         match opened {
             Ok(db) => Self { db: Some(db), ..Self::default() },
             Err(error) => Self { error: Some(error), ..Self::default() },
@@ -98,9 +102,19 @@ impl History {
             let _ = write!(sql, "INSERT OR REPLACE INTO roster SELECT max(id),{},{} FROM matches;", literal(name), u8::from(me));
         }
         sql.push_str("SELECT max(id) FROM matches; COMMIT;");
-        if let Some(rows) = self.sql(&sql) {
-            self.active = rows.first().and_then(|r| r[0].parse().ok());
-        } else if let Some(db) = &self.db { let _ = db.exec("ROLLBACK"); }
+        let Some(db) = &self.db else { return; };
+        match db.exec(&sql) {
+            Ok(rows) => {
+                self.active = rows.first().and_then(|row| row.first()).and_then(|id| id.parse().ok());
+                if self.active.is_none() {
+                    self.error = Some("Save match and roster: SQLite returned no valid match ID.".into());
+                }
+            }
+            Err(error) => {
+                let _ = db.exec("ROLLBACK");
+                self.error = Some(format!("Save match and roster: {error}"));
+            }
+        }
     }
 
     pub fn active_match(&self) -> Option<i64> { self.active }
@@ -273,20 +287,28 @@ fn history_persists_roster_and_reason_after_reopen() {
     if !db::available_for_test() { return; }
     let dir = tempfile::tempdir().unwrap();
     let mut h = History::open(dir.path());
+    assert!(h.db.is_some(), "{}", h.error.as_deref().unwrap_or("History database did not open."));
     h.started_hosting();
     h.game_started("Host's #1", "Direct Strike", &["Guest#42".into()], Some("Me#1"));
-    let id = h.active_match().unwrap();
+    let id = h.active_match().unwrap_or_else(|| {
+        panic!("{}", h.error.as_deref().unwrap_or("History did not record an active match."))
+    });
     h.finish_match(Some(200), "Finished");
     h.auto_banned(id, "guest#42", "Left the game early (3:12)");
+    assert!(h.error.is_none(), "Finish match or save early-ban reason: {:?}", h.error);
     drop(h);
     let mut h = History::open(dir.path());
+    assert!(h.db.is_some(), "Reopen: {}", h.error.as_deref().unwrap_or("History database did not open."));
     h.filter = "GUEST#42".into();
     h.refresh_games();
+    assert!(h.error.is_none(), "Read match history: {:?}", h.error);
     assert_eq!(h.games.len(), 1);
     assert_eq!(h.games[0].room, "Host's #1");
     h.selected = Some(id);
     let bans = dir.path().join("bans.json");
     h.refresh_players(&BanList::open(Some(&bans)));
+    assert!(h.error.is_none(), "Read match roster: {:?}", h.error);
+    assert_eq!(h.players.len(), 2);
     assert!(h.players[0].own);
     assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
 }
