@@ -39,7 +39,9 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 
 - To transfer usage and matches, close the launcher and copy `history.sqlite3` from the active data directory. Existing `bans.json` is separate. History is collected from v0.31.0 onwards; no backfill. Future options: weekly summary and export.
 
-## Direct Strike map updater and W3C-style rules (planned)
+## Direct Strike map updater and W3C-style rules
+
+- v0.33.1 checks automatically for a heads-up and remembers the W3Champions map folder. DS Report's release and patch-note feeds provide metadata, not trusted download URLs or expected hashes. Before adding downloads, verify the W3Champions manifest, cache path layout and integrity data. Never put modified copies in the W3Champions cache.
 
 - Direct Strike only. Identify the selected local `.w3x` version from the map's metadata, compare it against a maintainer-approved release source for the same variant, and show both versions. Do not equate the W3Champions stats patch with the map version.
 - Offer an explicit download, stage it separately, verify its hash where available and open the MPQ archive before exposing it as a selectable map. Keep the current map and settings intact on any failure.

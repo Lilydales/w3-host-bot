@@ -204,6 +204,8 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         )),
         super::widgets::action("Open sounds folder", Message::OpenSoundsFolder, true),
         rule::horizontal(1),
+        super::ds_maps::section(app),
+        rule::horizontal(1),
         text("Direct Strike filter").size(20),
         muted(
             "Direct Strike maps only. Players with a BattleTag are looked up on ds-report.com when they join. \

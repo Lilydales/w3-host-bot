@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.33.1 - 2026-11-30
+
+### Fixed
+- Check Direct Strike releases in the background at launch (when Direct Strike or a W3C folder is configured), when starting Direct Strike hosting, and every 15 minutes while configured. Show the heads-up on Hosting and the full result in Options. Remember the W3C folder across restarts and check as soon as it is selected. No map files are written and hosting does not wait for the check.
+
+## 0.33.0 - 2026-11-30
+
+### Added
+- Read-only Direct Strike map check in Options. Choose the exact folder W3Champions uses for original maps, then check the DS Report release list, local filenames, and exact-build patch notes. Keep the W3C stats patch label separate from the filename suffix. No downloads, map switches, checksum claims, or archive modifications.
+
 ## 0.32.0 - 2026-11-30
 
 ### Added

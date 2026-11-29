@@ -1,0 +1,277 @@
+//! Read-only Direct Strike release and local cache check.
+use std::{io::Read, path::{Path, PathBuf}, time::Duration};
+use serde::Deserialize;
+use iced::{Task, Element, widget::{column, row, text}};
+use super::{app::{App, Message}, widgets::{action, muted}};
+
+const PATCHES: &str = "https://www.ds-report.com/api/w3c-patches";
+const NOTES: &str = "https://www.ds-report.com/api/patch-notes?page=0";
+const FOLDER_SETTING: &str = "w3c-map-folder.json";
+const LIMIT: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Patch {
+    id: u64,
+    #[serde(rename = "W3CMapId")]
+    map_id: String,
+    release_date: String,
+    patch_version: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Notes { patches: Vec<NotePatch> }
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct NotePatch { patch_version: String, sections: Vec<Section> }
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Section { section_title: String, notes: Vec<Note> }
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Note { title: String, note: String }
+
+#[derive(Default)]
+pub(super) struct State {
+    folder: Option<PathBuf>,
+    busy: bool,
+    report: String,
+    checked_map: Option<PathBuf>,
+    folder_error: Option<String>,
+}
+
+impl State {
+    pub(super) fn load(directory: &Path) -> Self {
+        let folder = std::fs::read(directory.join(FOLDER_SETTING)).ok()
+            .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok());
+        Self { folder, ..Self::default() }
+    }
+}
+
+fn save_folder(directory: &Path, folder: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, folder).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    file.persist(directory.join(FOLDER_SETTING)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Only tolerate the observed naming separators and a numeric prefix. Keep the
+// release suffix and reject arbitrary prefixes or modified-copy suffixes.
+fn build(name: &str) -> Option<String> {
+    let (prefix, rest) = name.to_ascii_lowercase().split_once("direct strike")
+        .map(|(a,b)| (a.to_owned(), b.to_owned()))?;
+    if !prefix.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '_' | '-')) { return None; }
+    let value = rest.trim().replace('_', ".");
+    let mut parts = value.split('.');
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(parts.next()?) || !digits(parts.next()?) { return None; }
+    let fix = parts.next()?;
+    let tail = fix.trim_start_matches(|c: char| c.is_ascii_digit());
+    if fix.len() == tail.len() || parts.next().is_some()
+        || !(tail.is_empty() || tail == "w3c" || (tail.as_bytes()[0].is_ascii_lowercase()
+            && (tail.len() == 1 || tail.get(1..) == Some("w3c")))) { return None; }
+    Some(value)
+}
+
+fn map_build(path: &Path) -> Option<String> {
+    if !path.extension()?.eq_ignore_ascii_case("w3x") { return None; }
+    build(path.file_stem()?.to_str()?)
+}
+
+fn latest(patches: &[Patch]) -> Option<(&Patch, String)> {
+    patches.iter().filter(|p| p.id != 0 && p.release_date.as_bytes().get(10) == Some(&b'T')
+        && !p.patch_version.trim().is_empty())
+        .filter_map(|p| Some((p, build(&p.map_id)?)))
+        .max_by(|(a,_),(b,_)| a.release_date.cmp(&b.release_date).then(a.id.cmp(&b.id)))
+}
+
+fn fetch<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Result<T, String> {
+    let response = agent.get(url).set("Accept", "application/json").call().map_err(|error| error.to_string())?;
+    let mut bytes = vec![];
+    response.into_reader().take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > LIMIT { return Err("DS Report response was too large.".into()); }
+    serde_json::from_slice(&bytes).map_err(|error| format!("Unexpected DS Report response: {error}"))
+}
+
+fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8))
+        .redirects(0).user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION"))).build();
+    let patches: Vec<Patch> = fetch(&agent, PATCHES)?;
+    let (patch, newest) = latest(&patches).ok_or("No recognised Direct Strike release was listed.")?;
+    let mut report = format!("Latest listed W3C build: {newest} (stats patch {}, {}). Map ID: {}.",
+        patch.patch_version, patch.release_date.split('T').next().unwrap_or(""), patch.map_id);
+    if let Some(selected) = selected {
+        let local = map_build(&selected);
+        let status = match local.as_deref() {
+            Some(value) if value == newest.as_str() => "matches the latest listed build by filename",
+            Some(value) if patches.iter().any(|p| p.release_date < patch.release_date
+                && build(&p.map_id).as_deref() == Some(value)) => "older listed build; a newer release is listed",
+            _ => "not comparable by filename (possibly a custom or unlisted build)",
+        };
+        let name = selected.file_name().unwrap_or_default().to_string_lossy();
+        report.push_str(&format!("\nSelected map: {name} ({status})."));
+    }
+    if let Some(folder) = folder {
+        match std::fs::read_dir(&folder) {
+            Ok(entries) => {
+                let mut found = None;
+                let mut incomplete = false;
+                for entry in entries {
+                    match entry.and_then(|entry| Ok((entry.file_type()?.is_file(), entry.path()))) {
+                        Ok((true, path)) if map_build(&path).as_deref() == Some(newest.as_str()) => {
+                            found = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                            break;
+                        }
+                        Err(_) => incomplete = true,
+                        _ => {},
+                    }
+                }
+                match found {
+                    Some(name) => report.push_str(&format!("\nW3C folder: {name} found by filename (contents not verified).")),
+                    None if incomplete => report.push_str("\nW3C folder: could not read every entry; file presence is unknown."),
+                    None => report.push_str("\nW3C folder: no filename matched this build. Let W3Champions fetch it, then check again."),
+                }
+            }
+            Err(error) => report.push_str(&format!("\nW3C folder could not be read: {error}")),
+        }
+    } else {
+        report.push_str("\nChoose the W3Champions map folder once to also check which build is on disk.");
+    }
+    match fetch::<Notes>(&agent, NOTES) {
+        Ok(notes) => {
+            if let Some(entry) = notes.patches.iter().find(|p| p.patch_version.eq_ignore_ascii_case(&newest)) {
+                report.push_str(&format!("\nPatch notes for {newest}:"));
+                for (title, note) in entry.sections.iter().flat_map(|s| s.notes.iter().map(move |n| (&s.section_title, n))).take(4) {
+                    let detail: String = note.note.chars().take(240).collect();
+                    report.push_str(&format!("\n{title}: {}. {detail}", note.title));
+                }
+            } else { report.push_str("\nNo exact-build patch notes were found on the first page."); }
+        }
+        Err(_) => report.push_str("\nPatch notes unavailable; the release and folder check still completed."),
+    }
+    Ok(report)
+}
+
+async fn check_async(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<String, String> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new().name("ghost-ds-map-check".into())
+        .spawn(move || { let _ = tx.send(check(folder, selected)); })
+        .map_err(|error| error.to_string())?;
+    rx.await.map_err(|_| "Map check was interrupted.".to_owned())?
+}
+
+impl App {
+    pub(super) fn auto_ds_check(&mut self) -> Task<Message> {
+        if self.ds_maps.folder.is_some() || is_ds(self.form.profile.map.as_deref()) {
+            self.begin_ds_check()
+        } else {
+            Task::none()
+        }
+    }
+
+    fn begin_ds_check(&mut self) -> Task<Message> {
+        let state = &mut self.ds_maps;
+        if state.busy { return Task::none(); }
+        state.busy = true;
+        state.report = "Checking Direct Strike releases and patch notes...".into();
+        state.checked_map = self.form.profile.map.clone();
+        Task::perform(check_async(state.folder.clone(), state.checked_map.clone()), Message::DsMapChecked)
+    }
+
+    pub(super) fn ds_map_message(&mut self, message: &Message) -> Option<Task<Message>> {
+        let state = &mut self.ds_maps;
+        match message {
+            Message::PickDsMapFolder if !state.busy => {
+                state.busy = true;
+                let start = state.folder.clone().or_else(|| super::maps::documents_directory()
+                    .map(|d| d.join("Warcraft III/Maps")));
+                Some(Task::perform(super::replays::pick(start), Message::DsMapFolderPicked))
+            }
+            Message::DsMapFolderPicked(result) => {
+                state.busy = false;
+                match result {
+                    Ok(Some(folder)) => {
+                        state.folder_error = save_folder(&self.data_directory, folder).err()
+                            .map(|error| format!("Could not remember the W3C folder: {error}"));
+                        state.folder = Some(folder.clone());
+                        return Some(self.begin_ds_check());
+                    }
+                    Err(error) => state.report = error.clone(),
+                    _ => {},
+                }
+                Some(Task::none())
+            }
+            Message::AutoCheckDsMap => Some(self.auto_ds_check()),
+            Message::CheckDsMap => Some(self.begin_ds_check()),
+            Message::DsMapChecked(result) => {
+                state.busy = false;
+                state.report = result.clone().unwrap_or_else(|e| format!("Direct Strike check unavailable: {e}"));
+                Some(Task::none())
+            }
+            Message::PickDsMapFolder => Some(Task::none()),
+            _ => None,
+        }
+    }
+}
+
+fn is_ds(map: Option<&Path>) -> bool {
+    map.is_some_and(ghost_reforged::config::is_direct_strike_map)
+}
+
+pub(super) fn hosting_status(app: &App) -> Option<String> {
+    let selected = app.form.profile.map.as_deref();
+    let state = &app.ds_maps;
+    if !is_ds(selected) || state.report.is_empty() { return None; }
+    if state.checked_map.as_deref() == selected
+        && let Some(line) = state.report.lines().find(|line| line.starts_with("Selected map:"))
+        && line.contains("older listed build; a newer release is listed")
+    {
+        return Some("Direct Strike update available for the selected map. See Options for patch notes.".into());
+    }
+    state.report.lines().next().map(str::to_owned)
+}
+
+pub(super) fn section(app: &App) -> Element<'_, Message> {
+    let state = &app.ds_maps;
+    let folder = state.folder.as_ref().map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Choose the folder containing the original .w3x files downloaded by W3Champions.".into());
+    column![text("Direct Strike map updates").size(20), muted(folder),
+        row![action("Choose W3C map folder", Message::PickDsMapFolder, !state.busy),
+            action("Check for map updates", Message::CheckDsMap, !state.busy)].spacing(8),
+        muted("Checks automatically when you open the bot or start Direct Strike hosting, then every 15 minutes while configured. Checks never change maps."),
+        muted(state.folder_error.as_deref().unwrap_or("")),
+        muted(&state.report)].spacing(8).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w3c_folder_is_remembered_and_can_be_replaced() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(State::load(data.path()).folder.is_none());
+        for name in ["Original W3C maps", "New W3C maps"] {
+            let folder = data.path().join(name);
+            save_folder(data.path(), &folder).unwrap();
+            assert_eq!(State::load(data.path()).folder, Some(folder));
+        }
+    }
+
+    #[test]
+    fn ignores_all_and_keeps_hotfix_suffix_and_custom_copies_separate() {
+        let patches: Vec<Patch> = serde_json::from_str(r#"[
+            {"Id":0,"W3CMapId":"all","ReleaseDate":"0001-01-01T00:00:00","PatchVersion":"All"},
+            {"Id":67,"W3CMapId":"5Direct Strike 6_5_12f","ReleaseDate":"2026-10-14T19:27:12.520468","PatchVersion":"6.5.12"},
+            {"Id":73,"W3CMapId":"5Direct Strike 6_5_13f","ReleaseDate":"2026-10-20T23:25:48.853247","PatchVersion":"6.5.13"}
+        ]"#).unwrap();
+        let (patch, newest) = latest(&patches).unwrap();
+        assert_eq!(patch.patch_version, "6.5.13");
+        assert_eq!(newest, "6.5.13f");
+        assert_eq!(map_build(Path::new("5335_Direct Strike 6.5.13f.w3x")), Some(newest));
+        assert_ne!(map_build(Path::new("Direct Strike 6.5.13e.w3x")).as_deref(), Some("6.5.13f"));
+        assert_eq!(map_build(Path::new("Direct Strike 6.5.13f Custom.w3x")), None);
+    }
+}

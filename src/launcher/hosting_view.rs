@@ -290,6 +290,9 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         status_line(app),
     ]
     .spacing(4);
+    if let Some(message) = super::ds_maps::hosting_status(app) {
+        info = info.push(one_line(&message, 13, p::GOLD));
+    }
     // The notice often repeats the status ("Retrying automatically…"); show it only
     // when it adds something.
     if !app.notice.is_empty() && app.notice != app.hosting_status {

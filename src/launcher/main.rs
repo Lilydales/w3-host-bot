@@ -21,6 +21,7 @@ mod hosting_view;
 mod journal;
 mod map_name;
 mod maps;
+mod ds_maps;
 mod motion;
 mod options_view;
 mod palette;
@@ -77,6 +78,7 @@ fn main() -> iced::Result {
             let mut state = app::App::new(&directory, args.map.clone());
             let task = Task::batch([
                 state.update(app::Message::PollProcess),
+                state.update(app::Message::AutoCheckDsMap),
                 Task::perform(updates::check(), app::Message::UpdateChecked),
             ]);
             if args.host {

@@ -37,6 +37,11 @@ pub enum Field {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    PickDsMapFolder,
+    DsMapFolderPicked(Result<Option<PathBuf>, String>),
+    CheckDsMap,
+    AutoCheckDsMap,
+    DsMapChecked(Result<String, String>),
     History(super::history_view::HistoryAction),
     UpdateChecked(Result<Option<super::updates::Release>, String>),
     /// Periodic update check (every minute).
@@ -336,6 +341,7 @@ pub struct App {
     /// When hosting started (cleared when it stops); shown as the running time.
     pub(super) hosting_since: Option<Instant>,
     pub(super) history: super::history::History,
+    pub(super) ds_maps: super::ds_maps::State,
     /// Position and colour of everyone in the current lobby (host included), kept for
     /// the match: name → (slot, colour).
     pub(super) seats: std::collections::HashMap<String, (u8, Option<u8>)>,
@@ -420,6 +426,7 @@ impl App {
             close_prompt: None,
             hosting_since: None,
             history,
+            ds_maps: super::ds_maps::State::load(directory),
             seats: Default::default(),
             published_hosting: None,
         };
@@ -490,6 +497,9 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if let Some(task) = self.update_message(&message) {
+            return task;
+        }
+        if let Some(task) = self.ds_map_message(&message) {
             return task;
         }
         if let Some(task) = self.replay_message(&message) {
@@ -604,7 +614,10 @@ impl App {
                     self.chat_unread = 0;
                     self.sound(super::sounds::Sound::HostingStarted);
                 }
+                let check_map = result.is_ok() && self.form.profile.map.as_deref()
+                    .is_some_and(ghost_reforged::config::is_direct_strike_map);
                 self.notify(result, "");
+                if check_map { return self.auto_ds_check(); }
             }
             Message::ToggleHostSettings => {
                 self.motion.close_menus();
@@ -699,6 +712,8 @@ impl App {
                     return iced::window::close(id);
                 }
             }
+            Message::PickDsMapFolder | Message::DsMapFolderPicked(_) | Message::CheckDsMap
+            | Message::DsMapChecked(_) | Message::AutoCheckDsMap => {},
             Message::Page(page) => {
                 if page == Page::History { self.refresh_history(); }
                 self.motion.navigate(Instant::now());
@@ -956,6 +971,7 @@ impl App {
             },
             iced::time::every(Duration::from_secs(3)).map(|_| Message::PollProcess),
             iced::time::every(Duration::from_secs(60)).map(|_| Message::CheckUpdates),
+            iced::time::every(Duration::from_secs(15 * 60)).map(|_| Message::AutoCheckDsMap),
             if self.worker.is_some()
                 || (!self.hidden && self.preview.needs_poll())
                 || self.settings_due.is_some()
