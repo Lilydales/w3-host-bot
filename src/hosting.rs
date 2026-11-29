@@ -70,6 +70,8 @@ pub struct Slot {
     pub own: bool,
     pub change_type: bool,
     pub change_team: bool,
+    /// Player colour (`commands::COLORS` index), when the game reports it.
+    pub color: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +223,7 @@ fn summarize(lobby: &Lobby, can_start: bool, can_edit_slots: bool) -> Snapshot {
                 own: p.is_self,
                 change_type: p.slot_type_change_enabled,
                 change_team: p.team_change_enabled,
+                color: p.color,
             })
             .collect(),
     }

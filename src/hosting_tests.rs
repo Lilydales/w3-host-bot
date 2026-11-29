@@ -477,7 +477,7 @@ fn player_capacity_excludes_computers_observers_and_closed_slots() {
             observer,
             own: false,
             change_type: true,
-            change_team: true,
+            change_team: true, color: None,
         });
     }
     assert_eq!(snapshot.player_capacity(), 1);
@@ -490,7 +490,7 @@ fn player_capacity_excludes_computers_observers_and_closed_slots() {
         observer: false,
         own: false,
         change_type: true,
-        change_team: true,
+        change_team: true, color: None,
     });
     assert_eq!(snapshot.player_capacity(), 2);
 }

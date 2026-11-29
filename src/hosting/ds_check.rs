@@ -250,8 +250,21 @@ impl DsCheck {
                 );
                 self.kicks.push_back((name, now));
             } else {
-                let text = announcement(&name, result);
-                self.messages.push_back((name, text));
+                // Your welcome message first (with #{level}/#{matches} filled in), then
+                // the level line unless the message already shows the level.
+                let welcome = &config.welcome;
+                let (level, matches) = match result.stats() {
+                    Some(s) => (s.level.to_string(), s.matches.to_string()),
+                    None => ("N/A".to_string(), "N/A".to_string()),
+                };
+                if welcome.enabled {
+                    self.messages
+                        .push_back((name.clone(), welcome.render_with(&name, &level, &matches)));
+                }
+                if !welcome.enabled || !welcome.shows_level() {
+                    let text = announcement(&name, result);
+                    self.messages.push_back((name, text));
+                }
             }
         }
     }
@@ -410,8 +423,9 @@ mod tests {
         check.poll(&config, 1, &events, &mut announcements);
         let kicked: Vec<_> = check.kicks.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(kicked, ["Low#1", "Ghost#3"]);
-        assert_eq!(check.messages.len(), 1);
-        assert_eq!(check.messages[0].0, "High#2");
+        // Welcome + level line, both for High#2.
+        assert_eq!(check.messages.len(), 2);
+        assert!(check.messages.iter().all(|(n, _)| n == "High#2"));
         assert!(received.try_iter().count() >= 3);
     }
 
@@ -424,7 +438,29 @@ mod tests {
         check.sender.send(("Ghost#3".into(), Lookup::NotFound)).unwrap();
         check.poll(&Config::default(), 1, &events, &mut announcements);
         assert!(check.kicks.is_empty());
-        assert_eq!(check.messages[0].1, "Ghost#3 - Lv. N/A");
+        assert!(check.messages[0].1.contains("Ghost#3"), "the welcome comes first");
+        assert_eq!(check.messages[1].1, "Ghost#3 - Lv. N/A");
+    }
+
+    #[test]
+    fn a_welcome_with_level_placeholders_is_one_message() {
+        let mut check = DsCheck::default();
+        let (events, _received) = mpsc::channel();
+        let config = Config {
+            welcome: crate::welcome::Welcome {
+                enabled: true,
+                message: "Hi #{playername} (Lv #{level}, #{matches} games)".into(),
+            },
+            ..Config::default()
+        };
+        check.pending.insert("Pro#9".into());
+        check
+            .sender
+            .send(("Pro#9".into(), Lookup::Found(DsStats { level: 42, matches: 300 })))
+            .unwrap();
+        check.poll(&config, 1, &events, &mut Announcements::default());
+        assert_eq!(check.messages.len(), 1);
+        assert_eq!(check.messages[0].1, "Hi Pro#9 (Lv 42, 300 games)");
     }
 
     #[test]

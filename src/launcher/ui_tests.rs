@@ -357,7 +357,7 @@ fn occupied_player_rows_send_the_displayed_identity_when_kicked() {
             observer: false,
             own: false,
             change_type: true,
-            change_team: true,
+            change_team: true, color: None,
         }],
     });
     let expected = app.lobby.as_ref().unwrap().kick_target(1).unwrap();
@@ -401,7 +401,7 @@ fn open_slot_menu_offers_computer_and_keeps_its_target_identity() {
             observer: false,
             own: false,
             change_type: true,
-            change_team: false,
+            change_team: false, color: None,
         }],
     });
     let expected = app

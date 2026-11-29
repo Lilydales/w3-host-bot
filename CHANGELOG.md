@@ -7,6 +7,19 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.28.0 - 2026-11-29
+
+### Added
+- **Local time** in Recent activity, Lobby chat, Recent kicks and the Activity page ("21:47:05", your PC's clock) instead of time since the launcher opened. `hosting.log` lines also start with the local time. `journal::clock` (GetLocalTime; windows-sys feature `Win32_System_SystemInformation`).
+- **Running time while hosting** in the status bar: "● 1:23:45 · Lobby open". Starts at Host, clears when hosting stops.
+- **Player colours**: a small swatch in each player's Warcraft III colour in the lobby (your own row too) and in the Current Game panel. `Slot::color` from the lobby roster.
+- **Teams during the match** (Direct Strike): the Current Game panel groups players under Team 1 (slots 1, 3, 5…) and Team 2 (2, 4, 6…), using the positions and colours from when the match started (`LastGame::seats`).
+- **Welcome message on Direct Strike maps.** Your own welcome message is now sent to every joining player (before, a found player only got the "Name - Lv. X (N matches)" line). New placeholders `#{level}` and `#{matches}`; if the message has no `#{level}`, the level line is sent as a second line. Test: `a_welcome_with_level_placeholders_is_one_message`.
+
+### Fixed
+- "Game screen · …" no longer logged twice when the game reports the same screen twice in a row.
+- Bumped the bot and Windows installer to 0.28.0. Not compiled in the editing environment.
+
 ## 0.27.0 - 2026-11-28
 
 ### Added

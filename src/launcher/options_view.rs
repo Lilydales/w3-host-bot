@@ -42,7 +42,10 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .text_size(14)
             .on_toggle(Message::Welcome),
         field("Message", &profile.welcome.message, Field::Welcome),
-        muted("Use #{playername} for the joining player's name."),
+        muted(
+            "Use #{playername} for the joining player's name. On Direct Strike maps you can \
+             also use #{level} and #{matches}; without #{level} the level is sent as a second line."
+        ),
         rule::horizontal(1),
         commands,
         rule::horizontal(1),

@@ -30,6 +30,8 @@ pub struct LastGame {
     pub replay: Option<ghost_reforged::replay::Summary>,
     /// Players banned automatically from the replay.
     pub auto_banned: Vec<String>,
+    /// Position and colour of each player (host included) when the match started.
+    pub seats: std::collections::HashMap<String, (u8, Option<u8>)>,
 }
 
 /// Direct Strike ends a match early when a player leaves within its first 7 minutes.

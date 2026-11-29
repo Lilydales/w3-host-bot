@@ -418,6 +418,7 @@ fn slot_row<'a>(
         return container(
             row![
                 muted(format!("{:02}", slot.number + 1)).width(30),
+                color_dot(slot.color),
                 text(format!("{} (you)", slot.name)).size(15).color(p::GOLD).width(Fill),
             ]
             .spacing(8)
@@ -439,7 +440,8 @@ fn slot_row<'a>(
     };
     // Levels are shown in the Players section, not squeezed beside the name.
     let name = text(name).size(15).width(Fill);
-    let mut item = row![muted(format!("{:02}", slot.number + 1)).width(30), name]
+    let dot = if slot.status == 2 { slot.color } else { None };
+    let mut item = row![muted(format!("{:02}", slot.number + 1)).width(30), color_dot(dot), name]
     .spacing(8)
     .align_y(Alignment::Center);
     if slot.status == 2 && !slot.computer && !slot.name.is_empty() {
@@ -481,6 +483,35 @@ fn slot_row<'a>(
         entry = entry.push(ban_prompt(pending.name(), reason));
     }
     container(entry).padding([9, 0]).into()
+}
+
+/// Warcraft III player colours, `commands::COLORS` order.
+const PLAYER_RGB: [(u8, u8, u8); 24] = [
+    (255, 3, 3), (0, 66, 255), (28, 230, 185), (84, 0, 129), (255, 252, 0), (254, 138, 14),
+    (32, 192, 0), (229, 91, 176), (149, 150, 151), (126, 191, 241), (16, 98, 70), (78, 42, 4),
+    (155, 0, 0), (0, 0, 195), (0, 234, 255), (190, 0, 254), (235, 205, 135), (248, 164, 139),
+    (191, 255, 128), (220, 185, 235), (40, 40, 40), (235, 240, 255), (0, 120, 30), (164, 111, 51),
+];
+
+/// A small round swatch in the player's colour (empty space when unknown).
+fn color_dot<'a>(color: Option<u8>) -> Element<'a, Message> {
+    let Some(&(r, g, b)) = color.and_then(|c| PLAYER_RGB.get(c as usize)) else {
+        return space().width(12).into();
+    };
+    let fill = iced::Color::from_rgb8(r, g, b);
+    container(space())
+        .width(12)
+        .height(12)
+        .style(move |_| container::Style {
+            background: Some(fill.into()),
+            border: iced::Border {
+                radius: 6.0.into(),
+                width: 1.0,
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.35),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// Show the lobby as Team 1 / Team 2 (Direct Strike maps).
@@ -732,11 +763,16 @@ fn status_line(app: &App) -> Element<'_, Message> {
             },
             ..Default::default()
         });
-    row![dot, one_line(label, 14, color)]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Fill)
-        .into()
+    let mut line = row![dot].spacing(8).align_y(Alignment::Center).width(Fill);
+    // Running time while hosting: "● 1:23:45 · Lobby open".
+    if let Some(since) = app.hosting_since.filter(|_| app.worker.is_some()) {
+        line = line.push(
+            text(format!("{} ·", super::journal::duration(since.elapsed().as_secs())))
+                .size(14)
+                .color(color),
+        );
+    }
+    line.push(one_line(label, 14, color)).into()
 }
 
 /// Longest status or notice shown in the status bar before "…". The full text is in a
@@ -879,11 +915,26 @@ fn stats_table<'a>(
     names: impl Iterator<Item = String>,
     ban: bool,
 ) -> iced::widget::Column<'a, Message> {
+    stats_table_with(app, names, ban, true, None)
+}
+
+/// `own_first`: put the host at the top (plain list). `seats`: colours to show.
+fn stats_table_with<'a>(
+    app: &'a App,
+    names: impl Iterator<Item = String>,
+    ban: bool,
+    own_first: bool,
+    seats: Option<&std::collections::HashMap<String, (u8, Option<u8>)>>,
+) -> iced::widget::Column<'a, Message> {
     let (min_level, min_matches) = filter_minimums(app);
     let mut table = column![].spacing(8);
     // The host comes first, so a working lookup is visible even with nobody else there.
     let own = app.own_name.clone().filter(|_| app.form.profile.player_host);
-    let names: Vec<String> = own.iter().cloned().chain(names.filter(|n| Some(n) != own.as_ref())).collect();
+    let names: Vec<String> = if own_first {
+        own.iter().cloned().chain(names.filter(|n| Some(n) != own.as_ref())).collect()
+    } else {
+        names.collect()
+    };
     for name in names {
         let you = own.as_ref() == Some(&name);
         let (detail, color) = player_detail(
@@ -895,7 +946,9 @@ fn stats_table<'a>(
         );
         let shown = if you { format!("{name} (you)") } else { name.clone() };
         // Name on one line (never wrapped under the numbers), details underneath.
+        let color = seats.and_then(|s| s.get(&name)).and_then(|(_, c)| *c);
         let mut line = row![
+            color_dot(color),
             column![
                 text(shown)
                     .size(14)
@@ -978,6 +1031,47 @@ fn players(app: &App) -> Element<'_, Message> {
 }
 
 /// The right-hand panel during a match: the game's players with level and a Ban button.
+/// Players of the running match: by team on Direct Strike maps (slot 1, 3, 5… = Team 1),
+/// otherwise a plain list. Colours from the lobby when the match started.
+fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<'a, Message> {
+    if !ds_teams(app) || game.seats.is_empty() {
+        return stats_table_with(app, game.players.iter().cloned(), true, true, Some(&game.seats)).into();
+    }
+    let own = app.own_name.clone().filter(|_| app.form.profile.player_host);
+    let everyone: Vec<String> = own
+        .iter()
+        .cloned()
+        .chain(game.players.iter().filter(|n| Some(*n) != own.as_ref()).cloned())
+        .collect();
+    let mut by_slot: Vec<(u8, String)> = everyone
+        .into_iter()
+        .map(|name| (game.seats.get(&name).map(|(slot, _)| *slot).unwrap_or(u8::MAX), name))
+        .collect();
+    by_slot.sort();
+    let mut list = column![].spacing(10);
+    for (team, title) in [(0u8, "Team 1"), (1u8, "Team 2")] {
+        let names: Vec<String> = by_slot
+            .iter()
+            .filter(|(slot, _)| *slot != u8::MAX && slot % 2 == team)
+            .map(|(_, n)| n.clone())
+            .collect();
+        list = list
+            .push(text(title).size(15).color(p::GOLD))
+            .push(stats_table_with(app, names.into_iter(), true, false, Some(&game.seats)));
+    }
+    let unknown: Vec<String> = by_slot
+        .iter()
+        .filter(|(slot, _)| *slot == u8::MAX)
+        .map(|(_, n)| n.clone())
+        .collect();
+    if !unknown.is_empty() {
+        list = list
+            .push(text("Other").size(15).color(p::GOLD))
+            .push(stats_table_with(app, unknown.into_iter(), true, false, Some(&game.seats)));
+    }
+    list.into()
+}
+
 fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<'a, Message> {
     let contents = column![
         row![
@@ -992,7 +1086,7 @@ fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<
         .align_y(Alignment::Center),
         iced::widget::rule::horizontal(1),
         scrollable(
-            container(stats_table(app, game.players.iter().cloned(), true)).padding(iced::Padding {
+            container(game_players(app, game)).padding(iced::Padding {
                 right: 10.0,
                 ..Default::default()
             })
@@ -1270,7 +1364,7 @@ fn chat_list(app: &App) -> Element<'_, Message> {
         let name = line.sender.split('#').next().unwrap_or(&line.sender).to_owned();
         list = list.push(
             row![
-                muted(&line.time).width(48),
+                muted(&line.time).width(64),
                 text(format!("{name}:"))
                     .size(13)
                     .color(if line.own { p::GOLD } else { p::MUTED }),
@@ -1329,7 +1423,7 @@ fn activity_list(app: &App) -> Element<'_, Message> {
     for entry in app.logs.iter().take(ACTIVITY_LINES) {
         list = list.push(
             row![
-                muted(&entry.time).width(48),
+                muted(&entry.time).width(64),
                 text(&entry.message)
                     .size(13)
                     .color(if entry.highlight { p::GOLD } else { p::TEXT })
@@ -1375,7 +1469,7 @@ fn recent_kicks(app: &App) -> Element<'_, Message> {
     for entry in app.recent_kicks.iter().take(shown) {
         list = list.push(
             row![
-                muted(&entry.time).width(48),
+                muted(&entry.time).width(64),
                 column![text(&entry.name).size(14), muted(&entry.reason)].spacing(2)
             ]
             .spacing(8),

@@ -72,6 +72,8 @@ pub(super) fn run(
     let mut ds = super::ds_check::DsCheck::default();
     let mut end_watch = super::end_watch::EndWatch::default();
     let mut seat = super::seat::SeatPicker::default();
+    // The game often reports the same screen twice in a row; log each change once.
+    let mut last_screen: Option<String> = None;
     let mut focused_game = false;
     loop {
         let step = supervision::attempt(|| -> Result<Step, String> {
@@ -441,7 +443,10 @@ pub(super) fn run(
                     Some("SetGlueScreen" | "LobbyCountdown") => {
                         let _ = tx.send(Event::VisualChanged);
                         // Visible trail of what the game reported, for end-of-match issues.
-                        if let Some(screen) = event["payload"]["screen"].as_str() {
+                        if let Some(screen) = event["payload"]["screen"].as_str()
+                            && last_screen.as_deref() != Some(screen)
+                        {
+                            last_screen = Some(screen.to_owned());
                             let _ = tx.send(Event::Activity(Activity::Command(format!(
                                 "Game screen · {screen} · {}",
                                 phase_label(&engine.phase, now)

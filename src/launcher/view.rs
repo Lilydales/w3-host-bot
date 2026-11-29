@@ -256,7 +256,7 @@ fn activity(app: &App) -> Element<'_, Message> {
         entries = entries
             .push(
                 container(
-                    row![muted(&entry.time).width(60), text(&entry.message).size(14)].spacing(16),
+                    row![muted(&entry.time).width(70), text(&entry.message).size(14)].spacing(16),
                 )
                 .padding([14, 12])
                 .width(Fill)

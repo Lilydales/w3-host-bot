@@ -356,7 +356,7 @@ fn manual_and_last_game_bans_are_saved_with_reason_and_remembered() {
     app.ban_file = path.clone();
     let slot = |number, name: &str, own, computer| Slot {
         id: Some(number as i64), name: name.into(), number, status: 2, computer,
-        observer: false, own, change_type: true, change_team: true,
+        observer: false, own, change_type: true, change_team: true, color: None,
     };
     let lobby = Snapshot {
         name: "Test #3".into(), humans: 2, can_start: false, can_edit_slots: true,

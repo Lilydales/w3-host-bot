@@ -31,12 +31,26 @@ impl Welcome {
     }
 
     fn render(&self, player: &str) -> String {
+        self.render_with(player, "N/A", "N/A")
+    }
+
+    /// Whether the message shows the Direct Strike level itself (`#{level}`).
+    pub fn shows_level(&self) -> bool {
+        self.message.contains("#{level}")
+    }
+
+    /// The message for `player`, with `#{level}` and `#{matches}` filled in.
+    pub fn render_with(&self, player: &str, level: &str, matches: &str) -> String {
         let name: String = player
             .chars()
             .filter(|c| !c.is_control())
             .take(32)
             .collect();
-        let text = self.message.replace("#{playername}", &name);
+        let text = self
+            .message
+            .replace("#{playername}", &name)
+            .replace("#{level}", level)
+            .replace("#{matches}", matches);
         let end = (0..=text.len().min(250))
             .rev()
             .find(|i| text.is_char_boundary(*i))

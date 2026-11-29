@@ -67,6 +67,7 @@ impl App {
             ..Config::default()
         };
         self.worker = Some(Worker::start(config)?);
+        self.hosting_since = Some(Instant::now());
         self.hosting_requested = true;
         self.last_reserved = None;
         self.lobby = None;
@@ -127,6 +128,12 @@ impl App {
                         self.own_name = Some(me.name.clone());
                     }
                     self.in_game = false;
+                    self.seats = lobby
+                        .slots
+                        .iter()
+                        .filter(|s| s.status == 2 && !s.name.trim().is_empty())
+                        .map(|s| (s.name.clone(), (s.number, s.color)))
+                        .collect();
                     self.lobby = Some(lobby);
                 }
                 Event::LobbyCleared => self.lobby = None,
@@ -145,9 +152,8 @@ impl App {
                     if self.side_tab != super::app::SideTab::Chat {
                         self.chat_unread += 1;
                     }
-                    let seconds = self.started.elapsed().as_secs();
                     self.chat_lines.push_front(super::app::ChatLine {
-                        time: format!("{:02}:{:02}", seconds / 60, seconds % 60),
+                        time: super::journal::clock(),
                         sender,
                         text,
                         own,
@@ -175,6 +181,7 @@ impl App {
                 }
                 Event::Finished(result) => {
                     self.hosting_requested = false;
+                    self.hosting_since = None;
                     self.preview.target(None);
                     self.worker = None;
                     self.lobby = None;
@@ -237,10 +244,9 @@ impl App {
     }
 
     pub(super) fn record_kick(&mut self, name: String, reason: String) {
-        let seconds = self.started.elapsed().as_secs();
         self.log(&format!("Kicked · {name} · {reason}"));
         self.recent_kicks.push_front(super::app::KickEntry {
-            time: format!("{:02}:{:02}", seconds / 60, seconds % 60),
+            time: super::journal::clock(),
             name,
             reason,
         });
@@ -285,6 +291,7 @@ impl App {
                     self.last_game = Some(super::ban_list::LastGame {
                         lobby: name.clone(),
                         players: self.last_roster.1.clone(),
+                        seats: self.seats.clone(),
                         ..Default::default()
                     });
                 }

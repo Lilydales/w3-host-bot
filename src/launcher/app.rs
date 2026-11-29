@@ -326,6 +326,11 @@ pub struct App {
     pub(super) close_choice: super::close_ui::CloseChoice,
     /// The close dialog is open for this window; `remember` is its checkbox.
     pub(super) close_prompt: Option<(iced::window::Id, bool)>,
+    /// When hosting started (cleared when it stops); shown as the running time.
+    pub(super) hosting_since: Option<Instant>,
+    /// Position and colour of everyone in the current lobby (host included), kept for
+    /// the match: name → (slot, colour).
+    pub(super) seats: std::collections::HashMap<String, (u8, Option<u8>)>,
     /// Last hosting state written to `instance.json`.
     pub(super) published_hosting: Option<bool>,
 }
@@ -404,6 +409,8 @@ impl App {
             sounds: super::sounds::Sounds::new(directory),
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
+            hosting_since: None,
+            seats: Default::default(),
             published_hosting: None,
         };
         super::sounds::prepare(directory);
@@ -438,7 +445,7 @@ impl App {
         let seconds = self.started.elapsed().as_secs();
         super::journal::append(&self.data_directory, seconds, line);
         self.logs.push_front(LogEntry {
-            time: format!("{:02}:{:02}", seconds / 60, seconds % 60),
+            time: super::journal::clock(),
             message: line.into(),
             highlight,
         });
