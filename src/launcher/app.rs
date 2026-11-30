@@ -368,6 +368,7 @@ impl App {
         }
         let mut history = if store.is_some() { super::history::History::open(directory) } else { Default::default() };
         history.refresh_days();
+        history.refresh_together();
         let mut app = Self {
             updates: Default::default(),
             data_directory: directory.to_owned(),

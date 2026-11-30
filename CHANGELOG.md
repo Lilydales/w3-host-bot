@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.37.0 - 2026-11-30
+
+### Added
+- Games played with you, from the bot's own History database (every map, not only Direct Strike / W3C). The lobby shows "5× with you" beside each player (hover for the last date) or "New" for a first meeting; the Last game / Current game lists add "· 5× with you"; History rosters show "Played 5 games with you · last 2026-11-30". Counts matches started as Play-as-host from v0.31.0 onwards and update when a match starts.
+
 ## 0.36.2 - 2026-11-30
 
 ### Fixed

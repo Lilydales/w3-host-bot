@@ -104,6 +104,9 @@ pub(super) struct History {
     active: Option<i64>,
     pub replay_match: Option<i64>,
     checkpoint: Option<Instant>,
+    /// Games each player started with you under this bot: lower-case name →
+    /// (games, local date of the most recent one). Only this bot's own history.
+    together: std::collections::HashMap<String, (u64, String)>,
 }
 
 impl History {
@@ -171,6 +174,7 @@ impl History {
                 if self.active.is_none() {
                     self.error = Some("Save match and roster: SQLite returned no valid match ID.".into());
                 }
+                self.refresh_together();
             }
             Err(error) => {
                 let _ = db.exec("ROLLBACK");
@@ -180,6 +184,22 @@ impl History {
     }
 
     pub fn active_match(&self) -> Option<i64> { self.active }
+
+    /// Reloads how many recorded matches each guest played with you.
+    pub fn refresh_together(&mut self) {
+        if self.db.is_none() { return; }
+        let Some(rows) = self.sql("SELECT lower(r.player), count(DISTINCT r.match_id), \
+            max(substr(m.started,1,10)) FROM roster r JOIN matches m ON m.id = r.match_id \
+            WHERE r.own = 0 GROUP BY lower(r.player)") else { return; };
+        self.together = rows.into_iter().filter_map(|r| {
+            Some((r.first()?.clone(), (r.get(1)?.parse().ok()?, r.get(2).cloned().unwrap_or_default())))
+        }).collect();
+    }
+
+    /// (games played together, last date) for a player, if they ever played with you.
+    pub fn together(&self, name: &str) -> Option<(u64, &str)> {
+        self.together.get(&name.to_lowercase()).map(|(games, last)| (*games, last.as_str()))
+    }
 
     pub fn finish_match(&mut self, seconds: Option<u64>, state: &str) {
         self.checkpoint(true);
@@ -385,6 +405,9 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert!(h.error.is_none(), "Read match roster: {:?}", h.error);
     assert_eq!(h.players.len(), 2);
     assert!(h.players[0].own);
+    h.refresh_together();
+    assert_eq!(h.together("GUEST#42").map(|(n, _)| n), Some(1));
+    assert!(h.together("Me#1").is_none(), "the host is not counted as a guest");
     assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
 }
 

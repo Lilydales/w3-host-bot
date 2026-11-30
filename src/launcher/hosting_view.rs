@@ -484,6 +484,7 @@ fn slot_row<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
     if slot.status == 2 && !slot.computer && !slot.name.is_empty() {
+        item = item.push(together_badge(app, &slot.name));
         item = item.push(level_badge(app, &slot.name));
     }
     if slot.observer {
@@ -986,6 +987,10 @@ fn stats_table_with<'a>(
             min_matches,
         );
         let shown = if you { format!("{name} (you)") } else { name.clone() };
+        let detail = match app.history.together(&name).filter(|_| !you) {
+            Some((games, _)) => format!("{detail} · {games}× with you"),
+            None => detail,
+        };
         // Name on one line (never wrapped under the numbers), details underneath.
         let swatch = seats.and_then(|s| s.get(&name)).and_then(|(_, c)| *c);
         let mut line = row![
@@ -1315,6 +1320,25 @@ fn early_leavers<'a>(seconds: u64) -> Element<'a, Message> {
     ]
     .spacing(6);
     container(list).padding(10).style(p::panel).into()
+}
+
+/// "5× with you" (games started together under this bot), or "New" for a first meeting.
+fn together_badge<'a>(app: &App, name: &str) -> Element<'a, Message> {
+    if app.history.error.is_some() && app.history.together(name).is_none() {
+        return space().width(0).into();
+    }
+    match app.history.together(name) {
+        Some((games, last)) => iced::widget::tooltip(
+            text(format!("{games}× with you")).size(13).color(p::GOLD),
+            container(text(format!("Played {games} {} with you · last {last}",
+                if games == 1 { "game" } else { "games" })).size(13))
+                .padding(8)
+                .style(p::panel),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into(),
+        None => text("New").size(13).color(p::MUTED).into(),
+    }
 }
 
 /// "Lv 804 · 107" for a player, coloured by the live DS filter. Empty while unknown.

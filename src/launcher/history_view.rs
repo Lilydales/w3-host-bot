@@ -124,6 +124,10 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
     for player in &h.players {
         let heading = if player.own { format!("{} (you)", player.name) } else { player.name.clone() };
         let mut detail = column![text(heading).size(15)].width(Fill);
+        if !player.own && let Some((games, last)) = h.together(&player.name) {
+            detail = detail.push(text(format!("Played {games} {} with you · last {last}",
+                if games == 1 { "game" } else { "games" })).size(13));
+        }
         if !player.early_reason.is_empty() {
             detail = detail.push(text(format!("Auto-ban: Early leave | {}", player.early_reason)).size(13));
         }
