@@ -207,3 +207,22 @@ fn the_program_folder_is_preferred_and_the_data_folder_is_the_fallback() {
         data.path().join(FILE_NAME)
     );
 }
+
+#[test]
+fn unban_removes_only_that_entry_and_keeps_hand_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut list = BanList::open(Some(&path));
+    list.add("Keep#1", "spam").unwrap();
+    list.add("Gone#2", "left early").unwrap();
+    // A hand edit made after the list was loaded must survive the unban.
+    let mut on_disk: Vec<BanEntry> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    on_disk.push(BanEntry { player: "Hand#3".into(), reason: String::new(), banned_at: 0 });
+    fs::write(&path, serde_json::to_string(&on_disk).unwrap()).unwrap();
+    assert!(list.remove("gone#2").unwrap());
+    assert!(!list.remove("Gone#2").unwrap(), "already removed");
+    let reopened = BanList::open(Some(&path));
+    assert!(!reopened.is_banned("Gone#2"));
+    assert!(reopened.is_banned("Keep#1") && reopened.is_banned("Hand#3"));
+    assert_eq!(reopened.entries().count(), 2);
+}

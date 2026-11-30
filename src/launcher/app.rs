@@ -96,6 +96,10 @@ pub enum Message {
     BanLastPlayer(String),
     /// Ban a player of an early-ended match with the "Left the game early" reason.
     BanEarlyLeaver(String),
+    /// Ban list: filter text.
+    BanSearch(String),
+    /// Ban list: first click arms, a second click within 5 s unbans.
+    Unban(String),
     /// Show or hide the host settings on the Hosting page.
     ToggleHostSettings,
     /// Show every recent kick instead of the latest three.
@@ -284,6 +288,10 @@ pub struct App {
     /// Manual ban box on the Options page.
     pub ban_form_tag: String,
     pub ban_form_reason: String,
+    /// Ban list shown on Options (newest first), its filter, and an armed Unban.
+    pub(super) ban_entries: Vec<ghost_reforged::bans::BanEntry>,
+    pub(super) ban_search: String,
+    pub(super) unban_armed: Option<(String, Instant)>,
     /// Guests of the latest lobby snapshot, kept so a started game can be remembered.
     pub(super) last_roster: (String, Vec<String>),
     /// Players of the most recently started game.
@@ -398,6 +406,9 @@ impl App {
             ban_prompt: None,
             ban_form_tag: String::new(),
             ban_form_reason: String::new(),
+            ban_entries: Vec::new(),
+            ban_search: String::new(),
+            unban_armed: None,
             last_roster: Default::default(),
             last_game: None,
             recent_bans: Default::default(),
@@ -688,7 +699,9 @@ impl App {
             | Message::BanFormReason(_)
             | Message::BanFormSubmit
             | Message::BanLastPlayer(_)
-            | Message::BanEarlyLeaver(_) => {
+            | Message::BanEarlyLeaver(_)
+            | Message::BanSearch(_)
+            | Message::Unban(_) => {
                 self.ban_message(&message);
             }
             Message::ConfirmBan => {
@@ -732,6 +745,7 @@ impl App {
             | Message::DismissDsMapNotice | Message::OpenDsMapNotes => {},
             Message::Page(page) => {
                 if page == Page::History { self.refresh_history(); }
+                if page == Page::Options { self.refresh_ban_entries(); }
                 self.motion.navigate(Instant::now());
                 self.page = page;
             }
@@ -896,6 +910,10 @@ impl App {
                 self.notify(result, "Profile created.");
             }
             Message::PollProcess if !self.probing => {
+                // Bans can also come from the hosting worker or a hand edit.
+                if self.page == Page::Options {
+                    self.refresh_ban_entries();
+                }
                 self.probing = true;
                 return Task::batch([
                     Task::perform(async { process::observe() }, Message::ProcessObserved),

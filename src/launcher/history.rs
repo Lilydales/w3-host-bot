@@ -34,7 +34,7 @@ fn local_stamp(_: u64) -> Result<String, String> {
     Err("Local history requires Windows.".into())
 }
 
-fn local_day(epoch: u64) -> Result<String, String> {
+pub(super) fn local_day(epoch: u64) -> Result<String, String> {
     local_stamp(epoch).map(|stamp| stamp[..10].to_owned())
 }
 

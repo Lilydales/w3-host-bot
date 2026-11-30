@@ -15,7 +15,6 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 - **Invite friends** to the lobby (`FriendsSendInvitation`, `FriendsGetFriends`).
 - **Report players** through Blizzard (`SendLobbyReport`).
 - **Allow players not found on W3C** even when the DS filter is on (option), so a broken ds-report lookup cannot empty lobbies.
-- **Ban list manager**: list, search and unban from the Options page (today: edit `bans.json`).
 - **Keep "Last game" across launcher restarts** (currently in memory only).
 - **Warn before quitting mid-match** ("You are in an active game") in the close dialog.
 - **Close Battle.net and Warcraft III** together (W3Champions has this action), e.g. as an option on Exit W3.
@@ -47,3 +46,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 - Offer an explicit download, stage it separately, verify its hash where available and open the MPQ archive before exposing it as a selectable map. Keep the current map and settings intact on any failure.
 - With the exact rules and permission to modify the map confirmed, patch only `war3map.j` in a separately named copy. Check the original file hash and expected script anchors before editing. Reject a version we do not recognise, validate the revised JASS, and test the copy in a private lobby before selecting it for hosting. Never overwrite the original or publish the modified map automatically.
 - Inputs needed: trusted map release source, example `.w3x`, and the exact W3C-style gameplay changes to apply. Keep lobby-only rules in the bot where possible.
+
+## Bans
+
+- `bans.json` is the only lasting ban; Options → Ban list can search and unban. Warcraft III's native lobby ban (`BanPlayerFromGameLobby`) reportedly lasts only for that lobby session (player report, not verified by us), so removing a player from `bans.json` lets them join the next lobby. Bans deliberately stay in JSON rather than SQLite: the hosting worker re-reads the file every second and it stays hand-editable.

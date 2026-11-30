@@ -254,6 +254,34 @@ impl BanList {
         }
     }
 
+    /// Every entry, in name order.
+    pub fn entries(&self) -> impl Iterator<Item = &BanEntry> {
+        self.entries.values()
+    }
+
+    /// Removes a player (exact entry, any case) and saves immediately.
+    /// Returns `Ok(false)` when the player was not listed.
+    pub fn remove(&mut self, name: &str) -> Result<bool, String> {
+        let path = self.path.clone().ok_or("The ban list location is unavailable.")?;
+        // Start from what is on disk now, so a hand edit is never overwritten.
+        let text = match fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("Ban list could not be read: {error}")),
+        };
+        let mut entries = index(parse_json(&text).map_err(|e| {
+            format!("Ban list is not valid JSON, fix or delete {FILE_NAME}: {e}")
+        })?);
+        if entries.remove(&name.trim().to_lowercase()).is_none() {
+            self.entries = entries;
+            return Ok(false);
+        }
+        save(&path, &entries)?;
+        self.entries = entries;
+        self.stamp = stamp_of(&path);
+        Ok(true)
+    }
+
     /// Adds a player with an optional reason and saves immediately.
     /// Returns `Ok(false)` when already listed.
     pub fn add(&mut self, name: &str, reason: &str) -> Result<bool, String> {

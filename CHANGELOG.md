@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.38.0 - 2026-12-01
+
+### Added
+- Ban list manager on Options: every banned player with reason and date (newest first), search by name or reason, and Unban (click twice within 5 s to confirm). Shows up to 100 rows; search for the rest. Refreshes when Options opens, every 3 s while it is open, and after any ban or unban, so bans from the hosting worker or a hand edit appear too.
+- Unban rewrites `bans.json` from what is on disk, so hand edits are kept; the running host picks it up within about a second and the player can join the next lobby. `BanList::remove`, `BanList::entries`.
+
 ## 0.37.0 - 2026-11-30
 
 ### Added
