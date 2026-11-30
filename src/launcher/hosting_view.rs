@@ -361,7 +361,7 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
                 .spacing(14)
                 .align_y(Alignment::Center),
         )
-        .padding([10, 22])
+        .padding([14, 22])
         .width(Fill)
         .height(bg::STATUS_HEIGHT)
         .center_y(bg::STATUS_HEIGHT)

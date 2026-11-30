@@ -31,7 +31,11 @@ fn slices(kind: Frame) -> &'static Slices {
             ([306, 517, 610, 45], [7, 6, 7, 6]),
         ]
         .into_iter()
-        .map(|([x, y, w, h], [l, t, r, b])| {
+        .enumerate()
+        .map(|(index, ([x, y, w, h], [l, t, r, b]))| {
+            // Panels (status bar, Auto Host, Lobby) use a slimmer border so the
+            // ornament stays around the content instead of on top of it.
+            let shown = if index == Frame::Panel as usize { 0.5 } else { 0.8 };
             let xs = [x, x + l, x + w - r, x + w];
             let ys = [y, y + t, y + h - b, y + h];
             let mut images = Vec::with_capacity(8);
@@ -51,10 +55,10 @@ fn slices(kind: Frame) -> &'static Slices {
             Slices {
                 images,
                 edges: [
-                    l as f32 * 0.8,
-                    t as f32 * 0.8,
-                    r as f32 * 0.8,
-                    b as f32 * 0.8,
+                    l as f32 * shown,
+                    t as f32 * shown,
+                    r as f32 * shown,
+                    b as f32 * shown,
                 ],
             }
         })

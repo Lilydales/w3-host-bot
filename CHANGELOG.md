@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.36.1 - 2026-11-30
+
+### Fixed
+- Panel borders (status bar, Auto Host, Lobby) are drawn thinner, so the ornament no longer covers text such as "Edit", the third status line or the switches.
+- Status bar: more inner padding and 4 px taller so all three lines and the switches row fit inside the border.
+- Hosting shows a short Direct Strike line ("Direct Strike 6.5.13f is the latest; your map is up to date."); stats patch, date and map ID stay in Options.
+
 ## 0.36.0 - 2026-11-30
 
 ### Added

@@ -305,7 +305,20 @@ pub(super) fn hosting_status(app: &App) -> Option<String> {
     {
         return Some("Direct Strike update available for the selected map. See Options for patch notes.".into());
     }
-    state.report.lines().next().map(str::to_owned)
+    let first = state.report.lines().next()?;
+    Some(match first.strip_prefix("Latest listed W3C build: ") {
+        // "Latest listed W3C build: 6.5.13f (stats patch …)" → "Direct Strike 6.5.13f is the latest."
+        Some(rest) => {
+            let build = rest.split_whitespace().next().unwrap_or(rest);
+            match state.report.lines().find(|line| line.starts_with("Selected map:")) {
+                Some(line) if line.contains("matches the latest") => {
+                    format!("Direct Strike {build} is the latest; your map is up to date.")
+                }
+                _ => format!("Direct Strike {build} is the latest listed build."),
+            }
+        }
+        None => first.to_owned(),
+    })
 }
 
 fn visible_notice(app: &App) -> Option<&MapNotice> {
