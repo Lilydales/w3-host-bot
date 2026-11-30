@@ -55,6 +55,9 @@ pub(super) fn run(
     let mut chat = super::chat::Chat::new(engine.config.stats_path.as_deref());
     let mut announcements = crate::welcome::Announcements::default();
     let mut last_welcome_sent: Option<Instant> = None;
+    // When auto-start was first held for a welcome; a hold never lasts longer than
+    // WELCOME_HOLD_LIMIT, so a stuck lookup or unnamed slot cannot block the lobby.
+    let mut welcome_hold: Option<(Instant, bool)> = None;
     let mut start_requested = None;
     let mut kick_requested: Option<(crate::commands::KickTarget, u64, kick::RefreshGate)> = None;
     let mut manual_kick = kick::PendingKick::default();
@@ -144,11 +147,28 @@ pub(super) fn run(
                 let welcome_pending = current_lobby.is_some_and(|lobby| {
                     announcements.has_pending(lobby) || ds.welcome_pending(lobby)
                 });
-                if roster_changed || welcome_pending
-                    || last_welcome_sent.is_some_and(|sent| welcome_read_time(sent.elapsed()))
-                {
-                    engine.config.auto_start = false;
+                // Warcraft reserves a joining player's slot before it reports the name.
+                // The slot already counts towards "full", but the join (and its welcome)
+                // only happens once the name arrives, so wait for it.
+                let unnamed_guest = current_lobby.is_some_and(unnamed_guest);
+                let hold = roster_changed
+                    || welcome_pending
+                    || unnamed_guest
+                    || last_welcome_sent.is_some_and(|sent| welcome_read_time(sent.elapsed()));
+                if !hold {
+                    welcome_hold = None;
+                } else {
+                    let (since, reported) = welcome_hold.get_or_insert((Instant::now(), false));
+                    if since.elapsed() < WELCOME_HOLD_LIMIT {
+                        engine.config.auto_start = false;
+                    } else if !std::mem::replace(reported, true) {
+                        let _ = tx.send(Event::Activity(Activity::Command(
+                            "Welcome not confirmed in time · starting anyway".into(),
+                        )));
+                    }
                 }
+            } else {
+                welcome_hold = None;
             }
             let mut commands = if repair_lobby {
                 Vec::new()
@@ -712,8 +732,37 @@ fn limit_reached(engine: &Engine, tx: &Sender<Event>) {
     let _ = tx.send(Event::Activity(Activity::Command(line.into())));
 }
 
+/// Longest auto-start hold while waiting to welcome the last player.
+const WELCOME_HOLD_LIMIT: Duration = Duration::from_secs(20);
+
+/// An occupied human slot whose player name has not been reported yet.
+fn unnamed_guest(lobby: &crate::protocol::Lobby) -> bool {
+    lobby
+        .players
+        .iter()
+        .any(|p| p.slot_status == 2 && p.slot_type == 0 && !p.is_self && p.name.trim().is_empty())
+}
+
 fn welcome_read_time(elapsed: Duration) -> bool {
     elapsed < Duration::from_secs(2)
+}
+
+#[cfg(test)]
+#[test]
+fn a_reserved_slot_without_a_name_holds_the_start() {
+    let lobby = |name: &str| -> crate::protocol::Lobby {
+        serde_json::from_value(serde_json::json!({
+            "isHost": true, "lobbyName": "DS #1",
+            "mapData": {"mapPath": "Maps/Direct Strike.w3x"},
+            "players": [
+                {"slot":0,"slotStatus":2,"slotType":0,"team":0,"isSelf":true,"isObserver":false,"teamChangeEnabled":true,"name":"Host#1"},
+                {"slot":1,"slotStatus":2,"slotType":0,"team":1,"isSelf":false,"isObserver":false,"teamChangeEnabled":true,"name":name}
+            ]
+        })).unwrap()
+    };
+    assert!(unnamed_guest(&lobby("")));
+    assert!(unnamed_guest(&lobby("  ")));
+    assert!(!unnamed_guest(&lobby("Guest#42")));
 }
 
 #[cfg(test)]

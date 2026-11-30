@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.36.2 - 2026-11-30
+
+### Fixed
+- The last player now gets the welcome (rules) before the game starts. Warcraft reserves a joining player's slot before reporting the name, so a full lobby could auto-start before the join and welcome happened. Auto-start now also waits while an occupied slot has no name, then for the welcome to be sent, then 2 s. A hold never lasts more than 20 s (Activity says "Welcome not confirmed in time · starting anyway"). Applies whenever the welcome message is on; Force start is unchanged.
+
 ## 0.36.1 - 2026-11-30
 
 ### Fixed
