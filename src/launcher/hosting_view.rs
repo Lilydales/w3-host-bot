@@ -930,7 +930,7 @@ fn stats_table<'a>(
     names: impl Iterator<Item = String>,
     ban: bool,
 ) -> iced::widget::Column<'a, Message> {
-    stats_table_with(app, names, ban, true, None)
+    stats_table_with(app, names, ban, true, None, false)
 }
 
 /// `own_first`: put the host at the top (plain list). `seats`: colours to show.
@@ -940,6 +940,8 @@ fn stats_table_with<'a>(
     ban: bool,
     own_first: bool,
     seats: Option<&std::collections::HashMap<String, (u8, Option<u8>)>>,
+    // Ended early without a replay: the ban button records an early leave.
+    early: bool,
 ) -> iced::widget::Column<'a, Message> {
     let (min_level, min_matches) = filter_minimums(app);
     let mut table = column![].spacing(8);
@@ -980,8 +982,12 @@ fn stats_table_with<'a>(
         if ban && !you {
             let banned = app.is_recently_banned(&name);
             line = line.push(action(
-                if banned { "Banned" } else { "Ban" },
-                Message::BanLastPlayer(name),
+                match (banned, early) {
+                    (true, _) => "Banned",
+                    (false, true) => "Left early",
+                    (false, false) => "Ban",
+                },
+                if early { Message::BanEarlyLeaver(name) } else { Message::BanLastPlayer(name) },
                 !banned,
             ));
         }
@@ -1050,7 +1056,7 @@ fn players(app: &App) -> Element<'_, Message> {
 /// otherwise a plain list. Colours from the lobby when the match started.
 fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<'a, Message> {
     if !ds_teams(app) || game.seats.is_empty() {
-        return stats_table_with(app, game.players.iter().cloned(), true, true, Some(&game.seats)).into();
+        return stats_table_with(app, game.players.iter().cloned(), true, true, Some(&game.seats), false).into();
     }
     let own = app.own_name.clone().filter(|_| app.form.profile.player_host);
     let everyone: Vec<String> = own
@@ -1072,7 +1078,7 @@ fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Elemen
             .collect();
         list = list
             .push(text(title).size(15).color(p::GOLD))
-            .push(stats_table_with(app, names.into_iter(), true, false, Some(&game.seats)));
+            .push(stats_table_with(app, names.into_iter(), true, false, Some(&game.seats), false));
     }
     let unknown: Vec<String> = by_slot
         .iter()
@@ -1082,7 +1088,7 @@ fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Elemen
     if !unknown.is_empty() {
         list = list
             .push(text("Other").size(15).color(p::GOLD))
-            .push(stats_table_with(app, unknown.into_iter(), true, false, Some(&game.seats)));
+            .push(stats_table_with(app, unknown.into_iter(), true, false, Some(&game.seats), false));
     }
     list.into()
 }
@@ -1163,14 +1169,21 @@ fn current_game(app: &App) -> Element<'_, Message> {
     if let Some(summary) = &game.replay {
         section = section.push(replay_leavers(app, game, summary));
     } else if let Some(seconds) = game.ended_early {
-        section = section.push(early_leavers(app, game, seconds));
+        section = section.push(early_leavers(seconds));
     }
     if app.replay_missing && game.replay.is_none() {
         section = section.push(replay_folder_prompt());
     }
     section
         .push(muted("Players"))
-        .push(stats_table(app, game.players.iter().cloned(), true))
+        .push(stats_table_with(
+            app,
+            game.players.iter().cloned(),
+            true,
+            true,
+            Some(&game.seats),
+            game.replay.is_none() && game.ended_early.is_some(),
+        ))
         .push(reason)
         .into()
 }
@@ -1265,8 +1278,8 @@ fn replay_folder_prompt<'a>() -> Element<'a, Message> {
 }
 
 /// After an early end: who left cannot be read from the game, so the host picks them.
-fn early_leavers<'a>(app: &App, game: &'a super::ban_list::LastGame, seconds: u64) -> Element<'a, Message> {
-    let mut list = column![
+fn early_leavers<'a>(seconds: u64) -> Element<'a, Message> {
+    let list = column![
         text(format!(
             "Match ended early ({}:{:02}): someone left before 7 minutes.",
             seconds / 60,
@@ -1274,27 +1287,9 @@ fn early_leavers<'a>(app: &App, game: &'a super::ban_list::LastGame, seconds: u6
         ))
         .size(14)
         .color(p::ERROR),
-        muted("Ban whoever left; the reason is \"Left the game early\"."),
+        muted("The replay was not read, so the bot cannot tell who left. Use \"Left early\" in Players below; the reason is \"Left the game early\"."),
     ]
     .spacing(6);
-    for name in &game.players {
-        let banned = app.is_recently_banned(name);
-        list = list.push(
-            row![
-                text(name.clone())
-                    .size(14)
-                    .wrapping(iced::widget::text::Wrapping::None)
-                    .width(Fill),
-                action(
-                    if banned { "Banned" } else { "Left early" },
-                    Message::BanEarlyLeaver(name.clone()),
-                    !banned,
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
     container(list).padding(10).style(p::panel).into()
 }
 

@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.35.2 - 2026-11-30
+
+### Fixed
+- Last game no longer lists every player twice after an early end without a replay. The early-end box only explains what happened; the Players list shows "Left early" buttons instead of "Ban" (reason "Left the game early"), with player colours.
+
 ## 0.35.1 - 2026-11-30
 
 ### Fixed

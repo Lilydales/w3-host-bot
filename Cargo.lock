@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-reforged"
-version = "0.35.1"
+version = "0.35.2"
 dependencies = [
  "cc",
  "clap",
