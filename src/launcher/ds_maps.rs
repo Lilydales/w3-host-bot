@@ -122,7 +122,23 @@ fn fetch<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Resu
     let mut bytes = vec![];
     response.into_reader().take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > LIMIT { return Err("DS Report response was too large.".into()); }
-    serde_json::from_slice(&bytes).map_err(|error| format!("Unexpected DS Report response: {error}"))
+    decode(&bytes)
+}
+
+/// DS Report returns its JSON wrapped in a JSON string ("[{\"Id\":0,...}]"); accept
+/// both that and plain JSON. Errors never repeat the response body (it can be huge).
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    let short = |error: serde_json::Error| {
+        format!("Unexpected DS Report response ({:?} error at line {}, column {}).",
+            error.classify(), error.line(), error.column())
+    };
+    match serde_json::from_slice::<T>(bytes) {
+        Ok(value) => Ok(value),
+        Err(direct) => match serde_json::from_slice::<String>(bytes) {
+            Ok(inner) => serde_json::from_str(&inner).map_err(short),
+            Err(_) => Err(short(direct)),
+        },
+    }
 }
 
 fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResult, String> {
@@ -262,7 +278,10 @@ impl App {
                         state.report = result.report.clone();
                         state.notice = result.notice.clone();
                     }
-                    Err(error) => state.report = format!("Direct Strike check unavailable: {error}"),
+                    Err(error) => {
+                        let error: String = error.chars().take(160).collect();
+                        state.report = format!("Direct Strike check unavailable: {error}");
+                    }
                 }
                 Some(Task::none())
             }
@@ -368,6 +387,18 @@ mod tests {
         assert!(!notice.visible(Some(map), Some(map), false, &seen));
         let later = MapNotice { newest: "6.5.14".into(), ..notice };
         assert!(later.visible(Some(map), Some(map), false, &seen));
+    }
+
+    #[test]
+    fn reads_double_encoded_responses_and_keeps_errors_short() {
+        let inner = r#"[{"Id":73,"W3CMapId":"5Direct Strike 6_5_13f","ReleaseDate":"2026-10-20T23:25:48.853247","PatchVersion":"6.5.13"}]"#;
+        let wrapped = serde_json::to_vec(inner).unwrap();
+        for bytes in [inner.as_bytes(), wrapped.as_slice()] {
+            let patches: Vec<Patch> = decode(bytes).unwrap();
+            assert_eq!(latest(&patches).unwrap().1, "6.5.13f");
+        }
+        let error = decode::<Vec<Patch>>(&serde_json::to_vec(&"x".repeat(5000)).unwrap()).unwrap_err();
+        assert!(error.len() < 120, "{error}");
     }
 
     #[test]

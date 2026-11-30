@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.35.3 - 2026-11-30
+
+### Fixed
+- Direct Strike map check works again: DS Report wraps its JSON in a JSON string, which the check rejected and then printed in full (a screen-high tooltip). Both forms are read now, and errors are one short line without the response body.
+
 ## 0.35.2 - 2026-11-30
 
 ### Fixed
