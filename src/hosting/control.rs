@@ -50,6 +50,9 @@ pub(super) fn dispatch(
     if let Some(Control::Settings(settings)) = control {
         let _ = settings.apply(engine, now);
     }
+    if let Some(Control::StopAfterMatch(enabled)) = control {
+        engine.set_stop_after_match(*enabled);
+    }
     let desired_auto = engine.config.auto_start;
     engine.config.auto_start = desired_auto && alias_ready;
     let mut commands = match event {

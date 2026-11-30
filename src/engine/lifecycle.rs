@@ -3,7 +3,9 @@ use super::*;
 impl Engine {
     pub(super) fn finish_game(&mut self, now: u64) {
         self.completed = self.completed.saturating_add(1);
-        if self.config.max_games > 0 && self.completed >= self.config.max_games {
+        if std::mem::take(&mut self.stop_after_match) {
+            self.stop("Stop after match requested");
+        } else if self.config.max_games > 0 && self.completed >= self.config.max_games {
             self.stop("Configured game limit reached");
         } else {
             self.map_index = (self.map_index + 1) % self.config.maps.len();
@@ -24,9 +26,11 @@ impl Engine {
             ..self.config.clone()
         };
         let completed = self.completed;
+        let stop_after_match = self.stop_after_match;
         let map_index = self.map_index;
         *self = Self::new(config);
         self.completed = completed;
+        self.stop_after_match = stop_after_match;
         self.map_index = map_index;
     }
 

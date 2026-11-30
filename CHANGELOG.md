@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.35.0 - 2026-11-30
+
+### Added
+- Hosting checkbox for Play as host: stop after this match without opening another lobby. Uncheck before the end to cancel. The checkbox resets when hosting stops, is not saved, and leaves the profile's rehost preference unchanged.
+
 ## 0.34.0 - 2026-11-30
 
 ### Added

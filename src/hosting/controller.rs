@@ -513,7 +513,7 @@ pub(super) fn run(
                 identity_ok = false;
                 let _ = tx.send(Event::LobbyCleared);
                 if let Phase::Stopped(reason) = &engine.phase {
-                    return if reason == "Configured game limit reached" {
+                    return if matches!(reason.as_str(), "Configured game limit reached" | "Stop after match requested") {
                         limit_reached(&engine, tx);
                         Ok(Step::Stop)
                     } else {
@@ -594,7 +594,7 @@ pub(super) fn run(
                 }
             }
             if let Phase::Stopped(reason) = &engine.phase {
-                if reason == "Configured game limit reached" {
+                if matches!(reason.as_str(), "Configured game limit reached" | "Stop after match requested") {
                     limit_reached(&engine, tx);
                     return Ok(Step::Stop);
                 }
@@ -698,10 +698,11 @@ pub(super) fn run(
     }
 }
 
-/// Hosting ends cleanly after a match only because rehosting is off. Say so plainly,
-/// since from the game it just looks like the bot stopped.
+/// Explain why hosting finished normally after a match.
 fn limit_reached(engine: &Engine, tx: &Sender<Event>) {
-    let line = if engine.config.max_games <= 1 {
+    let line = if matches!(&engine.phase, Phase::Stopped(reason) if reason == "Stop after match requested") {
+        "Hosting stopped after the match. No new lobby was opened."
+    } else if engine.config.max_games <= 1 {
         "Hosting stopped after the match because \"Host the next lobby after each match\" \
          is off (Options → Hosting). Turn it on to keep hosting."
     } else {

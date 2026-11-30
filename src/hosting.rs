@@ -43,6 +43,7 @@ mod tests;
 #[derive(Debug, Clone)]
 pub enum Control {
     Stop,
+    StopAfterMatch(bool),
     Start,
     /// Leave the running match now ("Leave game" button). The usual end-of-match
     /// handling then counts it, reads the replay and hosts the next lobby.

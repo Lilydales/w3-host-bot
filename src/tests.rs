@@ -451,6 +451,38 @@ fn next_lobby_waits_for_score_screen_cooldown_and_fresh_provider() {
 }
 
 #[test]
+fn one_shot_stop_prevents_rehost_without_changing_the_configured_limit() {
+    for cancel in [false, true] {
+        let mut engine = armed();
+        engine.on_event(&lobby(vec![
+            player(0, true, false, false),
+            player(1, false, false, false),
+            player(2, false, false, false),
+        ]), 1);
+        engine.tick(4);
+        engine.on_event(&event("SetGlueScreen", json!({"screen":"LOADING_SCREEN"})), 5);
+        assert_eq!(engine.phase, Phase::InGame);
+        let configured_limit = engine.config.max_games;
+        engine.set_stop_after_match(true);
+        assert_eq!(engine.phase, Phase::InGame);
+        if cancel { engine.set_stop_after_match(false); }
+        assert!(engine.on_event(&event("GameClosed", json!({})), 20).is_empty());
+        assert!(engine.take_match_ended());
+        assert!(!engine.take_match_ended());
+        assert_eq!(engine.config.max_games, configured_limit);
+        if cancel {
+            assert_eq!(engine.phase, Phase::Cooldown(20 + engine.config.rehost_delay_seconds));
+            engine.set_stop_after_match(true);
+            assert_eq!(engine.phase, Phase::Stopped("Stop after match requested".into()));
+            assert!(engine.tick(100).is_empty());
+        } else {
+            assert_eq!(engine.phase, Phase::Stopped("Stop after match requested".into()));
+            assert!(engine.tick(100).is_empty());
+        }
+    }
+}
+
+#[test]
 fn malformed_lobby_schema_stops_the_controller() {
     let mut engine = armed();
     assert!(

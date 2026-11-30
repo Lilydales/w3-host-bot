@@ -57,6 +57,7 @@ pub struct Engine {
     score_open: bool,
     /// Player mode: set once when the host's match ends; read by the controller.
     match_ended: bool,
+    stop_after_match: bool,
 }
 
 impl Engine {
@@ -86,6 +87,7 @@ impl Engine {
             score_close_pending: false,
             score_open: false,
             match_ended: false,
+            stop_after_match: false,
         }
     }
 
@@ -115,6 +117,16 @@ impl Engine {
             self.cancelled_roster = None;
             self.config.min_players = minimum;
             self.config.require_full = full;
+        }
+    }
+
+    /// One hosting session only; unlike the rehost setting this is never saved.
+    pub(crate) fn set_stop_after_match(&mut self, enabled: bool) {
+        if self.config.host_mode == HostMode::Player {
+            self.stop_after_match = enabled;
+            if enabled && matches!(self.phase, Phase::Cooldown(_)) {
+                self.stop("Stop after match requested");
+            }
         }
     }
 
@@ -447,7 +459,7 @@ impl Engine {
                 "Match finished · next lobby in {} s",
                 self.config.rehost_delay_seconds
             ));
-        } else {
+        } else if !matches!(&self.phase, Phase::Stopped(reason) if reason == "Stop after match requested") {
             self.notice = Some("Match finished · hosting stops (rehost is off)".into());
         }
     }

@@ -184,6 +184,9 @@ impl App {
                     }
                 }
                 Event::Finished(result) => {
+                    if std::mem::take(&mut self.stop_after_match) {
+                        self.updates.resume = false;
+                    }
                     self.hosting_requested = false;
                     self.history.stopped_hosting(self.game_started_at.map(|t| t.elapsed().as_secs()));
                     self.history_changed();

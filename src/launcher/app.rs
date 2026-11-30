@@ -66,6 +66,7 @@ pub enum Message {
     /// Direct Strike: also send the "Name - Lv. X" line.
     WelcomeLevelLine(bool),
     Rehost(bool),
+    StopAfterMatch(bool),
     Private(bool),
     PlayerHost(bool),
     ObserverSlots(u8),
@@ -342,6 +343,7 @@ pub struct App {
     pub(super) close_prompt: Option<(iced::window::Id, bool)>,
     /// When hosting started (cleared when it stops); shown as the running time.
     pub(super) hosting_since: Option<Instant>,
+    pub(super) stop_after_match: bool,
     pub(super) history: super::history::History,
     pub(super) ds_maps: super::ds_maps::State,
     /// Position and colour of everyone in the current lobby (host included), kept for
@@ -427,6 +429,7 @@ impl App {
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
             hosting_since: None,
+            stop_after_match: false,
             history,
             ds_maps: super::ds_maps::State::load(directory),
             seats: Default::default(),
@@ -630,6 +633,14 @@ impl App {
                 self.show_preview = !self.show_preview;
                 if self.show_preview {
                     self.preview.request();
+                }
+            }
+            Message::StopAfterMatch(enabled) => {
+                if self.hosting_requested && self.form.profile.player_host
+                    && let Some(worker) = &self.worker
+                {
+                    worker.send(Control::StopAfterMatch(enabled));
+                    self.stop_after_match = enabled;
                 }
             }
             Message::Stop => {

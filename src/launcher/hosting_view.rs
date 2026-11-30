@@ -335,12 +335,24 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .on_press(Message::TogglePreview),
         true,
     );
+    let mut hosting_controls = column![controls.spacing(12)].spacing(6).align_x(Alignment::End);
+    if app.form.profile.player_host {
+        let stop_after = iced::widget::checkbox(app.stop_after_match)
+            .label("Stop hosting after this match")
+            .size(15)
+            .text_size(13);
+        hosting_controls = hosting_controls.push(if app.worker.is_some() && app.hosting_requested {
+            stop_after.on_toggle(Message::StopAfterMatch)
+        } else {
+            stop_after
+        });
+    }
     let side = column![preview, game_tools(app)]
         .spacing(4)
         .align_x(Alignment::End);
     effects::frame(
         container(
-            row![container(info).width(Fill).clip(true), side, controls.spacing(12)]
+            row![container(info).width(Fill).clip(true), side, hosting_controls]
                 .spacing(14)
                 .align_y(Alignment::Center),
         )
