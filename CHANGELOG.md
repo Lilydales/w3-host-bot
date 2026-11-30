@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.35.1 - 2026-11-30
+
+### Fixed
+- Hosting status bar no longer crops: the running time and lobby status sit on the same line as the game name and player count, and only one extra line is shown below (sign-in warning, error, Direct Strike map status, then other notices). Full text stays in the tooltip and Activity.
+
 ## 0.35.0 - 2026-11-30
 
 ### Added

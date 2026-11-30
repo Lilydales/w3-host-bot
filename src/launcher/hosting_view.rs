@@ -280,29 +280,23 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
             if idle { "Next game" } else { "Preparing" }.into(),
         )
     };
+    // Title, player count and status share one line, so the fixed-height bar has
+    // room for exactly one extra line below (never cropped).
     let mut info = column![
         row![
             text(title).font(art::LABEL).size(24).color(p::GOLD),
-            muted(detail)
+            muted(detail),
+            status_line(app),
         ]
         .spacing(14)
         .align_y(Alignment::Center),
-        status_line(app),
     ]
     .spacing(4);
-    if let Some(message) = super::ds_maps::hosting_status(app) {
-        info = info.push(one_line(&message, 13, p::GOLD));
-    }
-    // The notice often repeats the status ("Retrying automatically…"); show it only
-    // when it adds something.
-    if !app.notice.is_empty() && app.notice != app.hosting_status {
-        info = info.push(one_line(
-            &app.notice,
-            13,
-            if app.notice_error { p::ERROR } else { p::MUTED },
-        ));
-    }
-    // Battle.net is open but nobody is signed in: hosting cannot start the game.
+    // At most one extra line, most important first: sign-in problem, error notice,
+    // other notice, Direct Strike map status. Everything is also in Activity.
+    let notice = (!app.notice.is_empty() && app.notice != app.hosting_status)
+        .then(|| (app.notice.as_str(), if app.notice_error { p::ERROR } else { p::MUTED }));
+    let ds = super::ds_maps::hosting_status(app);
     if app.battlenet == Some(ghost_reforged::battlenet::State::SignedOut) {
         info = info.push(
             row![
@@ -318,6 +312,12 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
             .spacing(8)
             .align_y(Alignment::Center),
         );
+    } else if let Some((text_line, color)) = notice.filter(|(_, c)| *c == p::ERROR) {
+        info = info.push(one_line(text_line, 13, color));
+    } else if let Some(message) = &ds {
+        info = info.push(one_line(message, 13, p::GOLD));
+    } else if let Some((text_line, color)) = notice {
+        info = info.push(one_line(text_line, 13, color));
     }
     let preview = effects::hover(
         button(
