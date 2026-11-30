@@ -1,6 +1,6 @@
 use super::{
     app::{App, Field, Message},
-    art, effects,
+    effects,
     motion::Menu,
     palette as p,
     profile::GameSpeed,
@@ -13,48 +13,127 @@ use iced::{
     widget::{column, container, row, rule, scrollable, text, toggler},
 };
 
+/// Options sections, one shown at a time so nothing needs long scrolling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionsTab {
+    #[default]
+    Hosting,
+    Welcome,
+    Commands,
+    Bans,
+    EarlyLeavers,
+    DirectStrike,
+    App,
+}
+
+impl OptionsTab {
+    pub const ALL: [Self; 7] = [
+        Self::Hosting,
+        Self::Welcome,
+        Self::Commands,
+        Self::Bans,
+        Self::EarlyLeavers,
+        Self::DirectStrike,
+        Self::App,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hosting => "Hosting",
+            Self::Welcome => "Welcome",
+            Self::Commands => "Chat commands",
+            Self::Bans => "Ban list",
+            Self::EarlyLeavers => "Early leavers",
+            Self::DirectStrike => "Direct Strike",
+            Self::App => "App",
+        }
+    }
+}
+
+/// Small gold section title with a one-line explanation under it.
+fn section_title<'a>(title: &'a str, help: &'a str) -> Element<'a, Message> {
+    column![text(title).size(18).color(p::GOLD), muted(help)].spacing(4).into()
+}
+
 pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
     let profile = &app.form.profile;
-    let editable = app.store.is_some();
-    let mut commands: iced::widget::Column<'a, Message> =
-        column![text("Chat commands").size(20)].spacing(18);
-    for command in ChatCommand::ALL {
-        let toggle = toggler(profile.commands.enabled(command))
-            .label(command.name())
-            .size(21)
-            .text_size(14);
-        let toggle = if editable {
-            toggle.on_toggle(move |enabled| Message::Command(command, enabled))
-        } else {
-            toggle
-        };
-        commands = commands.push(column![toggle, muted(command.description())].spacing(6));
+    // Section bar: profile on the left, sections as text tabs, like the lobby tabs.
+    let mut tabs = row![].spacing(14).align_y(Alignment::Center);
+    for tab in OptionsTab::ALL {
+        let current = app.options_tab == tab;
+        let mut label = tab.label().to_owned();
+        if tab == OptionsTab::Bans && !app.ban_entries.is_empty() {
+            label = format!("{label} ({})", app.ban_entries.len());
+        }
+        tabs = tabs.push(effects::hover(
+            iced::widget::button(text(label).size(15).color(if current { p::GOLD } else { p::MUTED }))
+                .padding([2, 4])
+                .style(p::inset)
+                .on_press_maybe((!current).then_some(Message::OptionsTab(tab))),
+            !current,
+        ));
     }
-    let mut settings: iced::widget::Column<'a, Message> = column![
-        muted(format!("Profile · {}", profile.title)),
+    let header = column![
+        row![
+            container(tabs).width(Fill),
+            muted(format!("Profile · {}", profile.title)),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
         rule::horizontal(1),
-        super::ban_list::section(app),
-        rule::horizontal(1),
-        text("Welcome message").size(20),
-        toggler(profile.welcome.enabled)
-            .label("Welcome joining players")
-            .size(21)
-            .text_size(14)
-            .on_toggle(Message::Welcome),
-        super::color_edit::welcome_editor(app),
-        muted(
-            "Use #{playername} for the joining player's name. On Direct Strike maps you can \
-             also use #{level} and #{matches}. Each part can have its own colour."
-        ),
-        toggler(profile.welcome.level_line)
-            .label("Also send \"Name - Lv. X (N matches)\" as a separate line (Direct Strike)")
-            .size(21)
-            .text_size(14)
-            .on_toggle(Message::WelcomeLevelLine),
-        rule::horizontal(1),
-        commands,
-        rule::horizontal(1),
-        text("Hosting").size(20),
+    ]
+    .spacing(8);
+    let mut body = match app.options_tab {
+        OptionsTab::Hosting => hosting_section(app),
+        OptionsTab::Welcome => welcome_section(app),
+        OptionsTab::Commands => commands_section(app),
+        OptionsTab::Bans => super::ban_list::section(app),
+        OptionsTab::EarlyLeavers => early_leavers(app),
+        OptionsTab::DirectStrike => direct_strike_section(app),
+        OptionsTab::App => app_section(app),
+    };
+    if !app.notice.is_empty() {
+        body = column![
+            body,
+            text(&app.notice).size(13).color(if app.notice_error { p::ERROR } else { p::MUTED })
+        ]
+        .spacing(12)
+        .into();
+    }
+    effects::frame(
+        container(
+            column![
+                header,
+                scrollable(
+                    container(container(body).max_width(820)).padding(iced::Padding {
+                        right: 16.0,
+                        ..Default::default()
+                    })
+                )
+                .style(p::scrollbar)
+                .height(Fill),
+            ]
+            .spacing(14)
+            .height(Fill),
+        )
+        .padding(PANEL_PADDING)
+        .height(Fill)
+        .style(p::panel),
+    )
+}
+
+/// Space between a panel's ornate border and its content (same as Hosting).
+const PANEL_PADDING: iced::Padding = iced::Padding {
+    top: 18.0,
+    right: 22.0,
+    bottom: 18.0,
+    left: 22.0,
+};
+
+fn hosting_section(app: &App) -> Element<'_, Message> {
+    let profile = &app.form.profile;
+    column![
+        section_title("Hosting", "How lobbies are created and what happens after each match."),
         toggler(profile.rehosts())
             .label(if profile.player_host {
                 "Host the next lobby after each match"
@@ -173,40 +252,75 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         } else {
             "The bot leaves each started game and creates the next lobby after this delay."
         }),
-        rule::horizontal(1),
-        early_leavers(app),
-        rule::horizontal(1),
-        text("Close button (X)").size(20),
-        row![
-            muted(format!("Current: {}", app.close_choice.label())).width(Fill),
-            super::widgets::action(
-                "Ask again",
-                Message::CloseAskAgain,
-                app.close_choice != super::close_ui::CloseChoice::Ask
-            ),
-        ]
-        .spacing(9)
-        .align_y(Alignment::Center),
-        rule::horizontal(1),
-        text("Sounds").size(20),
-        toggler(profile.play_sounds)
-            .label("Play sounds")
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn welcome_section(app: &App) -> Element<'_, Message> {
+    let profile = &app.form.profile;
+    column![
+        section_title(
+            "Welcome message",
+            "Sent to each player who joins. Use #{playername}; on Direct Strike also #{level} and #{matches}."
+        ),
+        toggler(profile.welcome.enabled)
+            .label("Welcome joining players")
             .size(21)
             .text_size(14)
-            .on_toggle(Message::PlaySounds),
-        muted(format!(
-            "Default sounds are installed in the sounds folder. Replace a file with your own .wav (same name) or delete it to silence that cue. {}",
-            super::sounds::Sound::ALL
-                .iter()
-                .map(|s| format!("{} ({})", s.file_name(), s.when()))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        )),
-        super::widgets::action("Open sounds folder", Message::OpenSoundsFolder, true),
-        rule::horizontal(1),
+            .on_toggle(Message::Welcome),
+        super::color_edit::welcome_editor(app),
+        toggler(profile.welcome.level_line)
+            .label("Also send \"Name - Lv. X (N matches)\" as a separate line (Direct Strike)")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::WelcomeLevelLine),
+    ]
+    .spacing(14)
+    .into()
+}
+
+/// Chat commands in two columns: switch and name, description underneath.
+fn commands_section(app: &App) -> Element<'_, Message> {
+    let profile = &app.form.profile;
+    let editable = app.store.is_some();
+    let cell = |command: ChatCommand| -> Element<'static, Message> {
+        let toggle = toggler(profile.commands.enabled(command))
+            .label(command.name())
+            .size(19)
+            .text_size(14);
+        let toggle = if editable {
+            toggle.on_toggle(move |enabled| Message::Command(command, enabled))
+        } else {
+            toggle
+        };
+        column![toggle, muted(command.description())].spacing(3).width(Fill).into()
+    };
+    let mut grid = column![].spacing(14);
+    for pair in ChatCommand::ALL.chunks(2) {
+        let mut line = row![].spacing(24);
+        for command in pair {
+            line = line.push(cell(*command));
+        }
+        if pair.len() == 1 {
+            line = line.push(iced::widget::space().width(Fill));
+        }
+        grid = grid.push(line);
+    }
+    column![
+        section_title("Chat commands", "Commands players can type in the lobby. Turn off any you do not want."),
+        grid,
+    ]
+    .spacing(14)
+    .into()
+}
+
+fn direct_strike_section(app: &App) -> Element<'_, Message> {
+    let profile = &app.form.profile;
+    column![
         super::ds_maps::section(app),
         rule::horizontal(1),
-        text("Direct Strike filter").size(20),
+        text("Direct Strike filter").size(18).color(p::GOLD),
         muted(
             "Direct Strike maps only. Players with a BattleTag are looked up on ds-report.com when they join. \
              Players who are not found, or are below a minimum, are kicked (never banned). \
@@ -235,35 +349,43 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         ]
         .spacing(12),
     ]
-    .spacing(16)
-    .max_width(760);
+    .spacing(14)
+    .into()
+}
 
-    if !app.notice.is_empty() {
-        settings = settings.push(text(&app.notice).size(13).color(if app.notice_error {
-            p::ERROR
-        } else {
-            p::MUTED
-        }));
-    }
-    effects::frame(
-        container(
-            column![
-                super::widgets::heading("Options", art::Icon::Gear),
-                container(
-                    scrollable(container(settings).padding(iced::Padding {
-                        right: 16.0,
-                        ..Default::default()
-                    }))
-                    .style(p::scrollbar)
-                )
-                .padding(24)
-                .height(Fill)
-            ]
-            .height(Fill),
-        )
-        .height(Fill)
-        .style(p::panel),
-    )
+fn app_section(app: &App) -> Element<'_, Message> {
+    let profile = &app.form.profile;
+    column![
+        section_title("Close button (X)", "What the window's X button does."),
+        row![
+            muted(format!("Current: {}", app.close_choice.label())).width(Fill),
+            super::widgets::action(
+                "Ask again",
+                Message::CloseAskAgain,
+                app.close_choice != super::close_ui::CloseChoice::Ask
+            ),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center),
+        rule::horizontal(1),
+        section_title("Sounds", "Short cues for lobby and match events."),
+        toggler(profile.play_sounds)
+            .label("Play sounds")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::PlaySounds),
+        muted(format!(
+            "Default sounds are installed in the sounds folder. Replace a file with your own .wav (same name) or delete it to silence that cue. {}",
+            super::sounds::Sound::ALL
+                .iter()
+                .map(|s| format!("{} ({})", s.file_name(), s.when()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )),
+        super::widgets::action("Open sounds folder", Message::OpenSoundsFolder, true),
+    ]
+    .spacing(14)
+    .into()
 }
 
 /// Seat menu: map default, random, then the first 12 colours (Direct Strike uses
@@ -318,12 +440,12 @@ fn early_leavers(app: &App) -> Element<'_, Message> {
         ));
     }
     column![
-        text("Early leavers").size(20),
+        text("Early leavers").size(18).color(p::GOLD),
         muted(
             "After each match you play as host, the bot reads LastReplay.w3g to see who left \
              and when. \"Before the limit\" bans leavers before the limit below; \"Any early leave\" \
              also bans later leavers outside the end buffer. Players banned this way get the reason \"Left the game early (m:ss)\" \
-             and the native ban when they join a later lobby. The disabled button is the current rule."
+             and the native ban when they join a later lobby."
         ),
         rules,
         muted(format!("Ban automatically: {}", current.label())),

@@ -1,6 +1,6 @@
 use super::{app::{App, Message, Page}, journal::duration, palette as p, widgets::action};
 use ghost_reforged::bans::BanList;
-use iced::{Element, Fill, widget::{column, container, row, scrollable, text, text_input, toggler}};
+use iced::{Element, Fill, Length, widget::{column, container, row, scrollable, text, text_input, toggler}};
 
 #[derive(Debug, Clone)]
 pub enum HistoryAction {
@@ -92,80 +92,146 @@ impl App {
     }
 }
 
+/// Space between a panel's ornate border and its content (same as Hosting).
+const PANEL_PADDING: iced::Padding = iced::Padding { top: 18.0, right: 22.0, bottom: 18.0, left: 22.0 };
+
+fn styled_input<'a>(placeholder: &'a str, value: &'a str, on: fn(String) -> HistoryAction) -> Element<'a, Message> {
+    super::effects::skin(
+        text_input(placeholder, value)
+            .on_input(move |s| msg(on(s)))
+            .padding([6, 12])
+            .size(14)
+            .style(p::input),
+        super::frame_art::Frame::Input,
+    )
+}
+
+fn header<'a>(title: &'a str, detail: String) -> Element<'a, Message> {
+    column![
+        row![text(title).size(16).color(p::GOLD).width(Fill), super::widgets::muted(detail)]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        iced::widget::rule::horizontal(1),
+    ]
+    .spacing(6)
+    .into()
+}
+
 pub(super) fn view(app: &App) -> Element<'_, Message> {
+    use super::widgets::muted;
     let h = &app.history;
-    let mut days = column![].spacing(4);
-    for day in &h.days {
-        days = days.push(text(format!("{}  |  Hosting {}  |  In game {}  |  {} games started",
-            day.date, duration(day.hosting), duration(day.playing), day.games)).size(14));
+    // Top strip: today, the numbering switch, then a compact daily table.
+    let today = h.days.iter().find(|day| Some(day.date.as_str()) == h.today.as_deref());
+    let summary = today.map_or_else(|| "Today: play totals unavailable".to_owned(), |day| {
+        format!("Today: {} {} · {} in game · {} hosting", day.games,
+            if day.games == 1 { "game" } else { "games" }, duration(day.playing), duration(day.hosting))
+    });
+    let mut days = column![
+        row![
+            muted("Date").width(110), muted("Games").width(70), muted("In game").width(90), muted("Hosting").width(90),
+        ].spacing(8)
+    ].spacing(3);
+    for day in h.days.iter().filter(|d| Some(d.date.as_str()) != h.today.as_deref()).take(30) {
+        days = days.push(row![
+            text(day.date.clone()).size(13).width(110),
+            text(day.games.to_string()).size(13).width(70),
+            text(duration(day.playing)).size(13).width(90),
+            text(duration(day.hosting)).size(13).width(90),
+        ].spacing(8));
     }
-    let mut games = column![].spacing(7);
+    let top = row![
+        column![
+            text(summary).size(18).color(p::GOLD),
+            toggler(app.form.profile.daily_match_numbers)
+                .label("Number matches from #1 each day")
+                .size(18)
+                .text_size(13)
+                .on_toggle(Message::DailyMatchNumbers),
+        ].spacing(8).width(Fill),
+        container(scrollable(days).style(p::scrollbar).height(80)).width(380),
+    ].spacing(18);
+
+    // Left: matches.
+    let mut games = column![].spacing(4);
     if h.games.is_empty() {
-        games = games.push(text("No matching games. History starts when you play your first match with this build.").size(14));
+        games = games.push(muted("No matching games. History starts with your first match on v0.31.0 or later."));
     }
     for game in &h.games {
         let title = if app.form.profile.daily_match_numbers {
-            format!("Match #{} | {}", game.daily_number, game.room)
+            format!("#{} · {}", game.daily_number, game.room)
         } else {
             game.room.clone()
         };
-        let seconds = game.duration.map(duration).unwrap_or_default();
-        games = games.push(row![
-            column![text(title).size(16), text(format!("{} | {} | {} {}", game.started, game.map, game.state, seconds)).size(13)].width(Fill),
-            action(if h.selected == Some(game.id) { "Selected" } else { "Roster" }, msg(HistoryAction::Select(game.id)), h.selected != Some(game.id)),
-        ].spacing(8));
+        let length = game.duration.map(duration).unwrap_or_else(|| "–".into());
+        let selected = h.selected == Some(game.id);
+        let detail = format!("{} · {} · {} · {}", game.started.get(..16).unwrap_or(game.started.as_str()), length, game.state, game.map);
+        let line = iced::widget::button(
+            column![
+                text(title).size(15).color(if selected { p::GOLD } else { p::TEXT }),
+                muted(detail).size(12),
+            ].spacing(1).width(Fill),
+        )
+        .padding([5, 8])
+        .width(Fill)
+        .style(p::inset)
+        .on_press(msg(HistoryAction::Select(game.id)));
+        games = games.push(super::effects::hover(line, !selected));
     }
-    let mut players = column![text("Match roster").size(18)].spacing(7);
+    let pager = row![
+        action("Newer", msg(HistoryAction::Newer), h.page > 0),
+        muted(format!("Page {}", h.page + 1)),
+        action("Older", msg(HistoryAction::Older), h.more),
+    ].spacing(10).align_y(iced::Alignment::Center);
+    let left = column![
+        header("Matches", format!("{} shown", h.games.len())),
+        styled_input("Search by BattleTag or room", &h.filter, HistoryAction::Filter),
+        scrollable(games).style(p::scrollbar).height(Fill),
+        pager,
+    ].spacing(8).height(Fill).width(Length::FillPortion(2));
+
+    // Right: the selected match's roster.
+    let mut players = column![].spacing(8);
     if h.selected.is_none() {
-        players = players.push(text("Choose Roster on a match to see its players.").size(14));
+        players = players.push(muted("Click a match to see who played."));
     } else if h.players.is_empty() {
-        players = players.push(text("No roster was captured for this match.").size(14));
+        players = players.push(muted("No roster was captured for this match."));
     }
     for player in &h.players {
         let heading = if player.own { format!("{} (you)", player.name) } else { player.name.clone() };
-        let mut detail = column![text(heading).size(15)].width(Fill);
+        let mut detail = column![text(heading).size(15).color(if player.own { p::GOLD } else { p::TEXT })].spacing(1).width(Fill);
         if !player.own && let Some((games, last)) = h.together(&player.name) {
-            detail = detail.push(text(format!("Played {games} {} with you · last {last}",
-                if games == 1 { "game" } else { "games" })).size(13));
+            detail = detail.push(muted(format!("{games}× with you · last {last}")).size(12));
         }
         if !player.early_reason.is_empty() {
-            detail = detail.push(text(format!("Auto-ban: Early leave | {}", player.early_reason)).size(13));
+            detail = detail.push(text(format!("Auto-ban: {}", player.early_reason)).size(12).color(p::ERROR));
         }
-        let mut entry = row![detail].spacing(6);
+        let mut entry = row![detail].spacing(8).align_y(iced::Alignment::Center);
         if !player.own && player.name.contains('#') {
             entry = entry.push(action(if player.banned { "Banned" } else { "Ban" },
                 msg(HistoryAction::Ban(player.name.clone())), !player.banned));
         }
         players = players.push(entry);
     }
-    let mut right = column![scrollable(players).height(Fill)].spacing(8).height(Fill).width(Fill);
+    let mut right = column![
+        header("Roster", format!("{} players", h.players.len())),
+        scrollable(players).style(p::scrollbar).height(Fill),
+    ].spacing(8).height(Fill).width(Length::FillPortion(3));
     if let Some(name) = &h.pending_ban {
-        right = right.push(text(format!("Ban {name} from future lobbies?")).size(15))
-            .push(text_input("Reason (optional)", &h.ban_reason).on_input(|s| msg(HistoryAction::Reason(s))))
-            .push(row![action("Cancel", msg(HistoryAction::Cancel), true), action("Confirm ban", msg(HistoryAction::Confirm), true)].spacing(8));
+        right = right.push(
+            container(column![
+                text(format!("Ban {name} from future lobbies?")).size(14),
+                styled_input("Reason (optional)", &h.ban_reason, HistoryAction::Reason),
+                row![action("Cancel", msg(HistoryAction::Cancel), true), action("Confirm ban", msg(HistoryAction::Confirm), true)].spacing(8),
+            ].spacing(8)).padding(10).style(p::panel),
+        );
     }
-    if !h.notice.is_empty() { right = right.push(text(&h.notice).size(14)); }
-    let left = column![
-        text_input("Search by BattleTag or room", &h.filter).on_input(|s| msg(HistoryAction::Filter(s))),
-        scrollable(games).height(Fill),
-        row![action("Newer", msg(HistoryAction::Newer), h.page > 0), text(format!("Page {}", h.page + 1)).size(14), action("Older", msg(HistoryAction::Older), h.more)].spacing(8)
-    ].spacing(8).height(Fill).width(Fill);
-    let today = h.days.iter().find(|day| Some(day.date.as_str()) == h.today.as_deref());
-    let summary = today.map_or_else(|| "Today: play totals unavailable".to_owned(), |day| {
-        format!("Today: {} {} | {} in game", day.games,
-            if day.games == 1 { "game" } else { "games" }, duration(day.playing))
-    });
-    let mut body = column![
-        text(summary).size(22).color(p::GOLD),
-        toggler(app.form.profile.daily_match_numbers)
-            .label("Number recorded matches from #1 each day")
-            .on_toggle(Message::DailyMatchNumbers),
-        text("Daily usage (local time)").size(16),
-        scrollable(days).height(64)
-    ].spacing(8);
+    if !h.notice.is_empty() { right = right.push(muted(&h.notice)); }
+    let mut body = column![top, iced::widget::rule::horizontal(1)].spacing(10);
     if let Some(error) = &h.error {
-        body = body.push(text(format!("History storage: {error}")).size(14).color(p::ERROR));
+        body = body.push(text(format!("History storage: {error}")).size(13).color(p::ERROR));
     }
-    container(body.push(row![left, right].spacing(18).height(Fill)))
-        .padding(18).width(Fill).height(Fill).style(p::panel).into()
+    super::effects::frame(
+        container(body.push(row![left, right].spacing(18).height(Fill)))
+            .padding(PANEL_PADDING).width(Fill).height(Fill).style(p::panel),
+    )
 }

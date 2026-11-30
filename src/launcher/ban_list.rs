@@ -206,7 +206,7 @@ fn input<'a>(placeholder: &'a str, value: &'a str, on: fn(String) -> Message) ->
 /// The "Ban list" section shown on the Options page.
 pub fn section(app: &App) -> Element<'_, Message> {
     let mut content = column![
-        text("Ban list").size(20),
+        text("Ban list").size(18).color(p::GOLD),
         muted(
             "Ban any BattleTag at any time. Name#1234 bans that exact BattleTag; a bare \
              Name bans every tag with that name. Banned players are removed from the \

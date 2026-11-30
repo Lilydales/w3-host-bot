@@ -86,7 +86,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (Page::Profiles, "Profiles", Icon::People),
         (Page::Options, "Options", Icon::Gear),
         (Page::Activity, "Activity", Icon::Scroll),
-        (Page::History, "History", Icon::Scroll),
+        (Page::History, "History", Icon::Game),
     ] {
         tabs = tabs.push(effects::skin(
             effects::hover(
@@ -192,8 +192,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let composed = super::ds_maps::modal(app, composed);
     super::close_ui::modal(app, super::update_ui::modal(app, composed))
 }
+/// Space between a panel's ornate border and its content (same as Hosting).
+const PANEL_PADDING: iced::Padding = iced::Padding { top: 18.0, right: 22.0, bottom: 18.0, left: 22.0 };
+
+/// Small gold page title with a right-aligned detail.
+fn panel_header<'a>(title: &'a str, detail: String) -> Element<'a, Message> {
+    column![
+        row![text(title).size(16).color(p::GOLD).width(Fill), muted(detail)]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        rule::horizontal(1),
+    ]
+    .spacing(6)
+    .into()
+}
+
 fn profiles(app: &App) -> Element<'_, Message> {
-    let mut items = column![].spacing(16);
+    let mut items = column![].spacing(10);
     for (index, profile) in app.profiles.items.iter().enumerate() {
         items = items.push(
             container(
@@ -214,7 +229,7 @@ fn profiles(app: &App) -> Element<'_, Message> {
                 .spacing(20)
                 .align_y(Alignment::Center),
             )
-            .padding(18)
+            .padding([10, 14])
             .style(p::panel),
         );
     }
@@ -241,13 +256,13 @@ fn profiles(app: &App) -> Element<'_, Message> {
     effects::frame(
         container(
             column![
-                super::widgets::heading("Profiles", Icon::People),
-                container(scrollable(items).style(p::scrollbar))
-                    .padding(24)
-                    .height(Fill)
+                panel_header("Profiles", format!("{} saved", app.profiles.items.len())),
+                scrollable(container(items).max_width(820)).style(p::scrollbar).height(Fill),
             ]
+            .spacing(12)
             .height(Fill),
         )
+        .padding(PANEL_PADDING)
         .height(Fill)
         .style(p::panel),
     )
@@ -261,7 +276,7 @@ fn activity(app: &App) -> Element<'_, Message> {
                 container(
                     row![muted(&entry.time).width(70), text(&entry.message).size(14)].spacing(16),
                 )
-                .padding([14, 12])
+                .padding([7, 10])
                 .width(Fill)
                 .style(if entry.highlight {
                     p::activity_highlight
@@ -275,16 +290,18 @@ fn activity(app: &App) -> Element<'_, Message> {
         container(
             column![
                 row![
-                    super::widgets::heading("Activity", Icon::Scroll),
-                    space().width(Fill),
-                    action("Clear", Message::ClearLog, true)
+                    text("Activity").size(16).color(p::GOLD).width(Fill),
+                    muted(format!("{} entries · also saved to logs\\hosting.log", app.logs.len())),
+                    action("Clear", Message::ClearLog, !app.logs.is_empty())
                 ]
+                .spacing(12)
                 .align_y(Alignment::Center),
+                rule::horizontal(1),
                 scrollable(entries).style(p::scrollbar).height(Fill)
             ]
-            .spacing(20),
+            .spacing(8),
         )
-        .padding(20)
+        .padding(PANEL_PADDING)
         .height(Fill)
         .style(p::panel),
     )

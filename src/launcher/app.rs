@@ -98,6 +98,8 @@ pub enum Message {
     BanEarlyLeaver(String),
     /// Ban list: filter text.
     BanSearch(String),
+    /// Options: which section is shown.
+    OptionsTab(super::options_view::OptionsTab),
     /// Welcome message editor (parts with colours).
     WelcomeEdit(super::color_edit::WelcomeEdit),
     /// Colour of your own lobby chat lines.
@@ -295,6 +297,7 @@ pub struct App {
     /// Ban list shown on Options (newest first), its filter, and an armed Unban.
     pub(super) ban_entries: Vec<ghost_reforged::bans::BanEntry>,
     pub(super) ban_search: String,
+    pub(super) options_tab: super::options_view::OptionsTab,
     /// Welcome editor parts, and the message they were made from.
     pub(super) welcome_parts: Vec<super::color_edit::Part>,
     pub(super) welcome_parts_for: String,
@@ -415,6 +418,7 @@ impl App {
             ban_form_reason: String::new(),
             ban_entries: Vec::new(),
             ban_search: String::new(),
+            options_tab: Default::default(),
             welcome_parts: Vec::new(),
             welcome_parts_for: String::new(),
             unban_armed: None,
@@ -786,6 +790,10 @@ impl App {
                 self.apply_settings();
             }
             Message::WelcomeEdit(edit) => self.welcome_edit(edit),
+            Message::OptionsTab(tab) => {
+                self.motion.close_menus();
+                self.options_tab = tab;
+            }
             Message::ChatColor(color) => {
                 self.motion.close_menus();
                 self.form.profile.chat_color = color;

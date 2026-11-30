@@ -242,6 +242,7 @@ impl App {
                 self.ds_maps.notice_error = save_setting(&self.data_directory, SEEN_SETTING, &self.ds_maps.seen)
                     .err().map(|error| format!("Could not remember dismissed map notices: {error}"));
                 if matches!(message, Message::OpenDsMapNotes) {
+                    self.options_tab = super::options_view::OptionsTab::DirectStrike;
                     return Some(Task::done(Message::Page(super::app::Page::Options)));
                 }
             }
@@ -377,7 +378,7 @@ pub(super) fn section(app: &App) -> Element<'_, Message> {
     let state = &app.ds_maps;
     let folder = state.folder.as_ref().map(|p| p.display().to_string())
         .unwrap_or_else(|| "Choose the folder containing the original .w3x files downloaded by W3Champions.".into());
-    column![text("Direct Strike map updates").size(20), muted(folder),
+    column![text("Direct Strike map updates").size(18).color(super::palette::GOLD), muted(folder),
         row![action("Choose W3C map folder", Message::PickDsMapFolder, !state.busy),
             action("Check for map updates", Message::CheckDsMap, !state.busy)].spacing(8),
         muted("Checks automatically when you open the bot or start Direct Strike hosting, then every 15 minutes while configured. Checks never change maps."),

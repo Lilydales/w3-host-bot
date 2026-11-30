@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.42.0 - 2026-12-01
+
+### Changed (Options, History, Activity, Profiles layout)
+- Options: one long page split into sections shown one at a time — Hosting, Welcome, Chat commands, Ban list (with count), Early leavers, Direct Strike, App (close button, sounds). Section bar at the top with the profile name on the right; content up to 820 px wide. The map-update popup's "Map update options" opens the Direct Strike section.
+- Chat commands in two columns; section titles small gold with a one-line explanation.
+- History: framed like the other pages, no large title. Top strip = today (games, in game, hosting) + numbering switch + compact daily table (Date / Games / In game / Hosting). Matches are clickable rows ("#3 · Room", date · length · state · map) instead of a separate Roster button; Roster on the right with "N× with you" and early-leave reasons in red; styled search and ban reason boxes; ban confirmation in a small panel.
+- Activity: compact header (entry count, log file, Clear) and tighter rows (about twice as many visible).
+- Profiles: compact header with the profile count, tighter cards.
+- All pages use the same inner padding as Hosting; History tab icon differs from Activity.
+
 ## 0.41.0 - 2026-12-01
 
 ### Changed (Hosting page layout)
