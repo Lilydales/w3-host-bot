@@ -1,4 +1,5 @@
 pub mod bans;
+pub mod colors;
 pub mod battlenet;
 pub mod commands;
 pub mod config;

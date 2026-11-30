@@ -50,3 +50,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 ## Bans
 
 - `bans.json` is the only lasting ban; Options → Ban list can search and unban. Warcraft III's native lobby ban (`BanPlayerFromGameLobby`) reportedly lasts only for that lobby session (player report, not verified by us), so removing a player from `bans.json` lets them join the next lobby. Bans deliberately stay in JSON rather than SQLite: the hosting worker re-reads the file every second and it stays hand-editable.
+
+## Chat colours
+
+- v0.39.0 sends Warcraft III colour codes (`|cffRRGGBB…|r`) in the welcome and, optionally, in your own chat. Players report codes pasted into lobby chat show as colours; still to confirm for messages sent through the bot's UI socket (`SendGameChatMessage`). If raw codes show, consider an option that strips colours before sending.

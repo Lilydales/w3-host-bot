@@ -9,6 +9,8 @@ pub enum Menu {
     Speed,
     Slot(u8),
     Seat,
+    WelcomeColor(u8),
+    ChatColor,
 }
 
 impl Menu {
@@ -19,6 +21,8 @@ impl Menu {
             Self::Speed => 2,
             Self::Slot(slot) => 3 + usize::from(slot.min(23)),
             Self::Seat => 27,
+            Self::WelcomeColor(part) => 28 + usize::from(part.min(7)),
+            Self::ChatColor => 36,
         }
     }
 }
@@ -67,7 +71,7 @@ pub struct Motion {
     pub now: Instant,
     pub page: Tween,
     pub modal: Tween,
-    pub menus: [Tween; 28],
+    pub menus: [Tween; 37],
 }
 
 impl Default for Motion {
@@ -79,7 +83,7 @@ impl Default for Motion {
             now,
             page,
             modal: Tween::settled(0.0),
-            menus: [Tween::settled(0.0); 28],
+            menus: [Tween::settled(0.0); 37],
         }
     }
 }

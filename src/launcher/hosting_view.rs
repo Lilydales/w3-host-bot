@@ -526,7 +526,7 @@ fn slot_row<'a>(
 }
 
 /// Warcraft III player colours, `commands::COLORS` order.
-const PLAYER_RGB: [(u8, u8, u8); 24] = [
+pub(super) const PLAYER_RGB: [(u8, u8, u8); 24] = [
     (255, 3, 3), (0, 66, 255), (28, 230, 185), (84, 0, 129), (255, 252, 0), (254, 138, 14),
     (32, 192, 0), (229, 91, 176), (149, 150, 151), (126, 191, 241), (16, 98, 70), (78, 42, 4),
     (155, 0, 0), (0, 0, 195), (0, 234, 255), (190, 0, 254), (235, 205, 135), (248, 164, 139),
@@ -1426,7 +1426,7 @@ fn chat_list(app: &App) -> Element<'_, Message> {
                 text(format!("{name}:"))
                     .size(13)
                     .color(if line.own { p::GOLD } else { p::MUTED }),
-                text(&line.text).size(13).color(p::TEXT).width(Fill),
+                container(super::color_edit::colored_line(&line.text, 13, p::TEXT)).width(Fill),
             ]
             .spacing(8),
         );
@@ -1449,6 +1449,7 @@ fn chat_input(app: &App) -> Element<'_, Message> {
     }
     row![
         effects::skin(input, Frame::Input),
+        super::color_edit::chat_color_menu(app),
         action("Send", Message::ChatSend, open && !app.chat_input.trim().is_empty()),
     ]
     .spacing(8)

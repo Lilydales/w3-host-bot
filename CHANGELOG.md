@@ -7,6 +7,20 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.39.0 - 2026-12-01
+
+### Added
+- Coloured welcome message editor (Options → Welcome message): the message is built from up to 8 parts, each with its own colour (Default, 12 named colours or Custom hex), with Add part / Remove, a live preview and a "used / 240" counter. Saved as Warcraft III colour codes (`|cffRRGGBB…|r`); an existing welcome loads as one Default part. `#{playername}`, `#{level}`, `#{matches}` still work in any part.
+- Lobby chat colour menu next to Send: Default, My colour (your player colour in this lobby) or a named colour. Saved with the profile.
+- Lobby chat shows colour codes as colours instead of raw `|cff…` text.
+- `src/colors.rs`: parse/encode colour codes; cutting long text never splits a code (welcome render and Direct Strike lines).
+
+### Changed
+- Welcome limit is 240 characters including colour codes (was 200).
+
+### Note
+- Not yet verified that Warcraft III shows colours for messages sent by the bot. Test one coloured line in a private lobby; if raw codes appear, switch parts back to Default.
+
 ## 0.38.0 - 2026-12-01
 
 ### Added

@@ -98,6 +98,10 @@ pub enum Message {
     BanEarlyLeaver(String),
     /// Ban list: filter text.
     BanSearch(String),
+    /// Welcome message editor (parts with colours).
+    WelcomeEdit(super::color_edit::WelcomeEdit),
+    /// Colour of your own lobby chat lines.
+    ChatColor(ghost_reforged::colors::ChatColor),
     /// Ban list: first click arms, a second click within 5 s unbans.
     Unban(String),
     /// Show or hide the host settings on the Hosting page.
@@ -291,6 +295,9 @@ pub struct App {
     /// Ban list shown on Options (newest first), its filter, and an armed Unban.
     pub(super) ban_entries: Vec<ghost_reforged::bans::BanEntry>,
     pub(super) ban_search: String,
+    /// Welcome editor parts, and the message they were made from.
+    pub(super) welcome_parts: Vec<super::color_edit::Part>,
+    pub(super) welcome_parts_for: String,
     pub(super) unban_armed: Option<(String, Instant)>,
     /// Guests of the latest lobby snapshot, kept so a started game can be remembered.
     pub(super) last_roster: (String, Vec<String>),
@@ -408,6 +415,8 @@ impl App {
             ban_form_reason: String::new(),
             ban_entries: Vec::new(),
             ban_search: String::new(),
+            welcome_parts: Vec::new(),
+            welcome_parts_for: String::new(),
             unban_armed: None,
             last_roster: Default::default(),
             last_game: None,
@@ -776,6 +785,14 @@ impl App {
                 self.form.profile.welcome.enabled = enabled;
                 self.apply_settings();
             }
+            Message::WelcomeEdit(edit) => self.welcome_edit(edit),
+            Message::ChatColor(color) => {
+                self.motion.close_menus();
+                self.form.profile.chat_color = color;
+                if let Err(error) = self.save() {
+                    self.notify(Err(error), "");
+                }
+            }
             Message::WelcomeLevelLine(enabled) => {
                 self.form.profile.welcome.level_line = enabled;
                 self.apply_settings();
@@ -808,6 +825,7 @@ impl App {
             }
             Message::ChatSend => {
                 let text = self.chat_input.trim().to_owned();
+                let text = self.colored_chat(&text);
                 if !text.is_empty()
                     && let Some(worker) = &self.worker
                 {

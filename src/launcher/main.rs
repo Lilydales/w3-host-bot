@@ -8,6 +8,7 @@ mod backdrop;
 mod ban_list;
 mod backdrop_view;
 mod chrome;
+mod color_edit;
 mod desktop;
 mod effects;
 mod frame_art;

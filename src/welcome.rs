@@ -29,11 +29,11 @@ impl Default for Welcome {
 
 impl Welcome {
     pub fn validate(&self) -> Result<(), String> {
-        if self.message.trim().is_empty()
+        if crate::colors::plain(&self.message).trim().is_empty()
             || self.message.chars().any(char::is_control)
-            || self.message.len() > 200
+            || self.message.len() > 240
         {
-            return Err("Welcome message must contain 1 to 200 bytes on one line.".into());
+            return Err("Welcome message must contain 1 to 240 characters (colours included) on one line.".into());
         }
         Ok(())
     }
@@ -63,12 +63,8 @@ impl Welcome {
             .replace("#{playername}", &name)
             .replace("#{level}", level)
             .replace("#{matches}", matches);
-        let end = (0..=text.len().min(250))
-            .rev()
-            .find(|i| text.is_char_boundary(*i))
-            .unwrap_or(0);
-        // A slash at the beginning would invoke a native chat command.
-        let text = &text[..end];
+        // Never split a character or a colour code.
+        let text = crate::colors::safe_cut(&text, 250);
         if text.starts_with('/') {
             format!(" {text}")
         } else {

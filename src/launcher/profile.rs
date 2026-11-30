@@ -31,6 +31,9 @@ pub struct Profile {
     pub commands: ghost_reforged::commands::CommandSettings,
     #[serde(default)]
     pub welcome: ghost_reforged::welcome::Welcome,
+    /// Colour of your own lobby chat lines.
+    #[serde(default)]
+    pub chat_color: ghost_reforged::colors::ChatColor,
     #[serde(default = "rehost_delay")]
     pub rehost_delay_seconds: u64,
     #[serde(default)]
@@ -190,6 +193,7 @@ impl Default for Profile {
             require_full: true,
             commands: Default::default(),
             welcome: Default::default(),
+            chat_color: Default::default(),
             rehost_delay_seconds: rehost_delay(),
             empty_rehost_seconds: 0,
             player_host: false,

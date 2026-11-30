@@ -73,11 +73,7 @@ fn announcement(name: &str, result: Lookup) -> String {
 
 fn chat_safe(text: &str) -> String {
     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-    let end = (0..=clean.len().min(240))
-        .rev()
-        .find(|i| clean.is_char_boundary(*i))
-        .unwrap_or(0);
-    let clean = &clean[..end];
+    let clean = crate::colors::safe_cut(&clean, 240);
     // A slash at the beginning would invoke a native chat command.
     if clean.starts_with('/') {
         format!(" {clean}")

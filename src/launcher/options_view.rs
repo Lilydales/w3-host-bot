@@ -41,10 +41,10 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .size(21)
             .text_size(14)
             .on_toggle(Message::Welcome),
-        field("Message", &profile.welcome.message, Field::Welcome),
+        super::color_edit::welcome_editor(app),
         muted(
             "Use #{playername} for the joining player's name. On Direct Strike maps you can \
-             also use #{level} and #{matches}."
+             also use #{level} and #{matches}. Each part can have its own colour."
         ),
         toggler(profile.welcome.level_line)
             .label("Also send \"Name - Lv. X (N matches)\" as a separate line (Direct Strike)")
