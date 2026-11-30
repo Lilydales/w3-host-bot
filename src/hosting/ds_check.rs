@@ -71,9 +71,10 @@ fn announcement(name: &str, result: Lookup) -> String {
     }
 }
 
-fn chat_safe(text: &str) -> String {
+fn chat_safe(text: &str, max: usize) -> String {
     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-    let clean = crate::colors::safe_cut(&clean, 240);
+    let max = if crate::welcome::MAX_CHARS_RANGE.contains(&max) { max } else { 240 };
+    let clean = crate::colors::safe_cut(&clean, max);
     // A slash at the beginning would invoke a native chat command.
     if clean.starts_with('/') {
         format!(" {clean}")
@@ -253,8 +254,9 @@ impl DsCheck {
                     None => ("N/A".to_string(), "N/A".to_string()),
                 };
                 if welcome.enabled {
-                    self.messages
-                        .push_back((name.clone(), welcome.render_with(&name, &level, &matches)));
+                    for line in welcome.render_lines(&name, &level, &matches) {
+                        self.messages.push_back((name.clone(), line));
+                    }
                 }
                 if welcome.level_line && !(welcome.enabled && welcome.shows_level()) {
                     let text = announcement(&name, result);
@@ -320,7 +322,7 @@ impl DsCheck {
                 .any(|p| p.name == name && p.slot_status == 2 && p.slot_type == 0 && !p.is_self)
             {
                 self.last_sent = Some(now);
-                return Some(settings.delivery(&chat_safe(&text)));
+                return Some(settings.delivery(&chat_safe(&text, settings.max_chars)));
             }
         }
         None
@@ -374,9 +376,9 @@ mod tests {
 
     #[test]
     fn chat_text_cannot_start_a_native_command_or_carry_control_characters() {
-        assert_eq!(chat_safe("/x#1 - Lv. 1"), " /x#1 - Lv. 1");
-        assert_eq!(chat_safe("a\nb"), "ab");
-        assert!(chat_safe(&"é".repeat(300)).len() <= 240);
+        assert_eq!(chat_safe("/x#1 - Lv. 1", 240), " /x#1 - Lv. 1");
+        assert_eq!(chat_safe("a\nb", 240), "ab");
+        assert!(chat_safe(&"é".repeat(300), 240).len() <= 240);
     }
 
     #[test]
@@ -456,6 +458,7 @@ mod tests {
                 message: "Hi #{playername} (Lv #{level}, #{matches} games)".into(),
                 level_line: true,
                 whisper: false,
+                max_chars: crate::welcome::DEFAULT_MAX_CHARS,
             },
             ..Config::default()
         };

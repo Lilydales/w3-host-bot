@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.40.0 - 2026-12-01
+
+### Added
+- Split welcome: tick "New message starts here" on any later part to continue the welcome in another chat message (up to 3). Each message has its own "used / max" counter; a message over the limit is shown in red with a hint and is not saved, so nothing is cut off silently. The preview shows one line per message.
+- "Max characters per message" setting (60–250, default 240, steps of 10; colour codes count). Lower it if the game cuts the end of a message.
+- Split welcomes are sent to the joining player one message per second; auto-start waits until all of them are sent, then 2 s (Direct Strike level line still follows when on). Saved in the profile as one text with `|n` between messages (never sent to the game); older profiles load unchanged.
+
 ## 0.39.0 - 2026-12-01
 
 ### Added

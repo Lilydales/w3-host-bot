@@ -17,10 +17,9 @@ use iced::{
     widget::{column, container, row, text, text_input},
 };
 
-/// Most parts in one welcome message.
-pub const MAX_PARTS: usize = 8;
-/// Longest welcome message, colour codes included.
-pub const MAX_BYTES: usize = 240;
+/// Most parts in one welcome (all messages together).
+pub const MAX_PARTS: usize = 10;
+use ghost_reforged::welcome::{BREAK, MAX_CHARS_RANGE, MAX_MESSAGES};
 /// Longest coloured chat line before the colour codes are added.
 const CHAT_TEXT: usize = 226;
 
@@ -31,6 +30,8 @@ pub struct Part {
     /// Chosen "Custom…": shows a hex box; `hex` holds what is being typed.
     pub custom: bool,
     pub hex: String,
+    /// This part starts a new chat message (never the first part).
+    pub new_message: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,30 +48,62 @@ pub enum WelcomeEdit {
     Hex(usize, String),
     Add,
     Remove(usize),
+    /// Start a new chat message at this part.
+    NewMessage(usize, bool),
+    /// Max characters per message (60..=250).
+    MaxChars(usize),
 }
 
 fn parts_of(message: &str) -> Vec<Part> {
-    let parts: Vec<Part> = colors::parse(message)
-        .into_iter()
-        .map(|s| {
+    let mut parts: Vec<Part> = Vec::new();
+    for (index, piece) in message.split(BREAK).enumerate() {
+        let mut first = index > 0;
+        for s in colors::parse(piece) {
             let custom = s.color.is_some_and(|c| !PALETTE.iter().any(|(_, p)| *p == c));
-            Part {
+            parts.push(Part {
                 hex: s.color.map(colors::hex).unwrap_or_default(),
                 text: s.text,
                 color: s.color,
                 custom,
-            }
-        })
-        .collect();
+                new_message: std::mem::take(&mut first),
+            });
+        }
+    }
+    if let Some(first) = parts.first_mut() {
+        first.new_message = false;
+    }
     if parts.is_empty() { vec![Part::default()] } else { parts }
 }
 
-fn encode(parts: &[Part]) -> String {
+/// The parts grouped into chat messages.
+fn groups(parts: &[Part]) -> Vec<&[Part]> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        if part.new_message {
+            groups.push(&parts[start..i]);
+            start = i;
+        }
+    }
+    groups.push(&parts[start..]);
+    groups
+}
+
+fn encode_group(parts: &[Part]) -> String {
     let segments: Vec<Segment> = parts
         .iter()
         .map(|p| Segment { color: p.color, text: p.text.clone() })
         .collect();
     colors::encode(&segments)
+}
+
+fn encode(parts: &[Part]) -> String {
+    groups(parts)
+        .into_iter()
+        .map(encode_group)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(BREAK)
 }
 
 pub fn to_color(rgb: Rgb) -> Color {
@@ -146,7 +179,24 @@ impl App {
             WelcomeEdit::Remove(i) => {
                 if parts.len() > 1 && i < parts.len() {
                     parts.remove(i);
+                    if let Some(first) = parts.first_mut() {
+                        first.new_message = false;
+                    }
                 }
+            }
+            WelcomeEdit::NewMessage(i, on) => {
+                let messages = groups(&parts).len();
+                if let Some(part) = parts.get_mut(i).filter(|_| i > 0)
+                    && (!on || part.new_message || messages < MAX_MESSAGES)
+                {
+                    part.new_message = on;
+                }
+            }
+            WelcomeEdit::MaxChars(value) => {
+                self.form.profile.welcome.max_chars =
+                    value.clamp(*MAX_CHARS_RANGE.start(), *MAX_CHARS_RANGE.end());
+                self.queue_settings();
+                return;
             }
         }
         let message = encode(&parts);
@@ -192,8 +242,27 @@ fn choice_label(part: &Part) -> String {
 /// The Options → Welcome message editor.
 pub fn welcome_editor(app: &App) -> Element<'_, Message> {
     let parts = app.welcome_parts();
+    let max = app.form.profile.welcome.max_chars;
+    let messages = groups(&parts).len();
     let mut list = column![].spacing(8);
+    let mut message_number = 1;
     for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            let toggle = iced::widget::checkbox(part.new_message)
+                .label("New message starts here")
+                .size(14)
+                .text_size(13);
+            let allowed = part.new_message || messages < MAX_MESSAGES;
+            list = list.push(if allowed {
+                toggle.on_toggle(move |on| Message::WelcomeEdit(WelcomeEdit::NewMessage(i, on)))
+            } else {
+                toggle
+            });
+        }
+        if i == 0 || part.new_message {
+            list = list.push(text(format!("Message {message_number}")).size(14).color(p::GOLD));
+            message_number += 1;
+        }
         let mut choices = vec![("Default".to_owned(), Message::WelcomeEdit(WelcomeEdit::Color(i, Choice::Default)))];
         choices.extend(PALETTE.iter().map(|(name, rgb)| {
             ((*name).to_owned(), Message::WelcomeEdit(WelcomeEdit::Color(i, Choice::Rgb(*rgb))))
@@ -210,7 +279,7 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
                 Frame::Input,
             ),
             text("■").size(18).color(swatch),
-            container(select(app, Menu::WelcomeColor(i as u8), choice_label(part), choices)).width(130),
+            container(select(app, Menu::WelcomeColor(i.min(9) as u8), choice_label(part), choices)).width(130),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -230,27 +299,58 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
         line = line.push(action("Remove", Message::WelcomeEdit(WelcomeEdit::Remove(i)), parts.len() > 1));
         list = list.push(line);
     }
-    let used = app.form.profile.welcome.message.len();
-    let counter = text(format!("{used} / {MAX_BYTES} characters (colours count too)"))
-        .size(13)
-        .color(if used > MAX_BYTES { p::ERROR } else { p::MUTED });
-    let preview = container(colored_line(&app.form.profile.welcome.message, 15, p::TEXT))
-        .padding(10)
-        .width(Fill)
-        .style(p::panel);
-    column![
+    // One counter, preview line and warning per chat message.
+    let mut preview = column![].spacing(6);
+    let mut counters = column![].spacing(2);
+    let mut too_long = None;
+    for (index, group) in groups(&parts).into_iter().enumerate() {
+        let encoded = encode_group(group);
+        let used = encoded.len();
+        if used > max && too_long.is_none() {
+            too_long = Some(index + 1);
+        }
+        counters = counters.push(
+            text(format!("Message {}: {used} / {max} characters", index + 1))
+                .size(13)
+                .color(if used > max { p::ERROR } else { p::MUTED }),
+        );
+        preview = preview.push(colored_line(&encoded, 15, p::TEXT));
+    }
+    let mut editor = column![
         list,
         row![
             action("Add part", Message::WelcomeEdit(WelcomeEdit::Add), parts.len() < MAX_PARTS),
-            counter,
+            counters,
         ]
         .spacing(12)
         .align_y(Alignment::Center),
-        muted("Preview"),
-        preview,
     ]
-    .spacing(10)
-    .into()
+    .spacing(10);
+    if let Some(number) = too_long {
+        editor = editor.push(
+            text(format!(
+                "Message {number} is too long and will not be saved. Tick \"New message starts \
+                 here\" on a later part to continue in another message (up to {MAX_MESSAGES}), \
+                 or shorten it."
+            ))
+            .size(13)
+            .color(p::ERROR),
+        );
+    }
+    editor
+        .push(
+            row![
+                action("−", Message::WelcomeEdit(WelcomeEdit::MaxChars(max.saturating_sub(10))), max > *MAX_CHARS_RANGE.start()),
+                text(max.to_string()).size(15).width(40).center(),
+                action("+", Message::WelcomeEdit(WelcomeEdit::MaxChars(max + 10)), max < *MAX_CHARS_RANGE.end()),
+                muted("Max characters per message (colours count). Lower it if the game cuts the end off."),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center),
+        )
+        .push(muted("Preview (each line is one chat message, sent 1 second apart)"))
+        .push(container(preview).padding(10).width(Fill).style(p::panel))
+        .into()
 }
 
 /// Colour menu for the lobby chat box.
@@ -281,5 +381,18 @@ mod tests {
         assert!(parts[3].custom && parts[3].hex == "123456");
         assert_eq!(encode(&parts), message);
         assert_eq!(parts_of(""), vec![Part::default()]);
+    }
+
+    #[test]
+    fn new_message_parts_round_trip_and_empty_messages_are_dropped() {
+        let message = "Hi #{playername}|n|cffFF0303Rules|r: no leaving";
+        let parts = parts_of(message);
+        assert_eq!(parts.len(), 3);
+        assert!(!parts[0].new_message && parts[1].new_message && !parts[2].new_message);
+        assert_eq!(groups(&parts).len(), 2);
+        assert_eq!(encode(&parts), message);
+        let mut empty = parts.clone();
+        empty.push(Part { new_message: true, ..Part::default() });
+        assert_eq!(encode(&empty), message, "an empty new message is not saved");
     }
 }
