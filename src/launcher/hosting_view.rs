@@ -7,7 +7,7 @@ use super::{
     motion::Menu,
     palette as p,
     select::select,
-    widgets::{action, field, field_enabled, heading, label, muted},
+    widgets::{action, field, field_enabled, label, muted},
 };
 use ghost_reforged::ds_report::{self, DsStats, Lookup};
 use iced::{
@@ -162,13 +162,14 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         .spacing(6)
         .into()
     };
-    let inputs = column![
-        settings,
-        iced::widget::rule::horizontal(1),
-        current_game(app),
-        recent_kicks(app),
-    ]
-    .spacing(12);
+    let mut inputs = column![settings].spacing(12);
+    if app.last_game.as_ref().is_some_and(|g| !g.players.is_empty() && !app.in_game) {
+        inputs = inputs.push(iced::widget::rule::horizontal(1)).push(current_game(app));
+    }
+    // Kicks only take space once there is something to show.
+    if !app.recent_kicks.is_empty() {
+        inputs = inputs.push(iced::widget::rule::horizontal(1)).push(recent_kicks(app));
+    }
     let padded = |content: Element<'a, Message>| {
         container(content).padding(iced::Padding {
             right: 10.0,
@@ -213,18 +214,11 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
     };
     let left = effects::frame(
         container(
-            column![
-                heading("Auto Host", Icon::Tower),
-                container(column![top, activity].spacing(12).height(Fill))
-                    .padding(iced::Padding {
-                        top: 0.0,
-                        left: 24.0,
-                        right: 24.0,
-                        bottom: 22.0
-                    })
-                    .height(Fill),
-            ]
-            .height(Fill),
+            // No big panel title: the status bar already names what is hosted, so the
+            // settings start right under the border.
+            container(column![top, activity].spacing(12).height(Fill))
+                .padding(PANEL_PADDING)
+                .height(Fill),
         )
         .height(Fill)
         .style(p::panel),
@@ -255,19 +249,14 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
 /// buttons, so the essentials are visible without reading either panel.
 fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
     let idle = app.worker.is_none();
-    let (title, detail) = if let Some(lobby) = &app.lobby {
-        (
-            lobby.name.clone(),
-            format!("{} / {} players", lobby.humans, lobby.player_capacity()),
-        )
+    // What is hosted: the live lobby, the running match, or the next game's name.
+    let title = if let Some(lobby) = &app.lobby {
+        lobby.name.clone()
     } else if app.in_game {
-        (
-            app.last_game
-                .as_ref()
-                .map(|game| game.lobby.clone())
-                .unwrap_or_else(|| "Match".into()),
-            "In game".into(),
-        )
+        app.last_game
+            .as_ref()
+            .map(|game| game.lobby.clone())
+            .unwrap_or_else(|| "Match".into())
     } else {
         let number = app
             .form
@@ -275,51 +264,54 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
             .trim()
             .parse()
             .unwrap_or(app.form.profile.next_number);
-        (
-            app.form.profile.lobby_name(number),
-            if idle { "Next game" } else { "Preparing" }.into(),
-        )
+        app.form.profile.lobby_name(number)
     };
-    // Title, player count and status share one line; today's play totals follow,
-    // then at most one extra line, so the fixed-height bar never crops.
-    let mut info = column![
-        row![
-            text(title).font(art::LABEL).size(24).color(p::GOLD),
-            muted(detail),
-            status_line(app),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center),
-        one_line(&today_line(app), 13, p::TEXT),
-    ]
-    .spacing(3);
-    // At most one extra line, most important first: sign-in problem, error notice,
-    // other notice, Direct Strike map status. Everything is also in Activity.
+    let caption = if idle && app.lobby.is_none() && !app.in_game { "Next game" } else { "" };
+    // Line 1: name and live state. Line 2: today's totals and the single most
+    // important message. The player count lives in the lobby panel only.
+    let mut first = row![text(title).font(art::LABEL).size(21).color(p::GOLD)]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if !caption.is_empty() {
+        first = first.push(muted(caption));
+    }
+    first = first.push(status_line(app));
     let notice = (!app.notice.is_empty() && app.notice != app.hosting_status)
         .then(|| (app.notice.as_str(), if app.notice_error { p::ERROR } else { p::MUTED }));
-    let ds = super::ds_maps::hosting_status(app);
-    if app.battlenet == Some(ghost_reforged::battlenet::State::SignedOut) {
-        info = info.push(
-            row![
-                text("Battle.net is not signed in.").size(13).color(p::GOLD),
-                effects::hover(
-                    button(text("Open Battle.net ▸").size(13).color(p::GOLD))
-                        .padding([0, 4])
-                        .style(p::inset)
-                        .on_press(Message::OpenBattleNet),
-                    true,
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    } else if let Some((text_line, color)) = notice.filter(|(_, c)| *c == p::ERROR) {
-        info = info.push(one_line(text_line, 13, color));
-    } else if let Some(message) = &ds {
-        info = info.push(one_line(message, 13, p::GOLD));
-    } else if let Some((text_line, color)) = notice {
-        info = info.push(one_line(text_line, 13, color));
-    }
+    // Only actionable map news reaches the bar; the version is in Host settings.
+    let ds = super::ds_maps::update_line(app);
+    let today = text(today_line(app)).size(13).color(p::TEXT);
+    let second: Element<'_, Message> = if app.battlenet == Some(ghost_reforged::battlenet::State::SignedOut) {
+        row![
+            today,
+            muted("·"),
+            text("Battle.net is not signed in.").size(13).color(p::GOLD),
+            effects::hover(
+                button(text("Open Battle.net ▸").size(13).color(p::GOLD))
+                    .padding([0, 4])
+                    .style(p::inset)
+                    .on_press(Message::OpenBattleNet),
+                true,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        let extra = notice
+            .filter(|(_, c)| *c == p::ERROR)
+            .map(|(line, color)| (line.to_owned(), color))
+            .or_else(|| ds.map(|line| (line, p::GOLD)))
+            .or_else(|| notice.map(|(line, color)| (line.to_owned(), color)));
+        match extra {
+            Some((line, color)) => row![today, muted("·"), one_line(&line, 13, color)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            None => today.into(),
+        }
+    };
+    let info = column![first, second].spacing(4);
     let preview = effects::hover(
         button(
             row![
@@ -336,32 +328,15 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .on_press(Message::TogglePreview),
         true,
     );
-    // Right side: buttons on top, small switches underneath, both rows right-aligned.
-    let mut switches = row![game_tools(app)].spacing(14).align_y(Alignment::Center);
-    if app.form.profile.player_host {
-        let stop_after = iced::widget::checkbox(app.stop_after_match)
-            .label("Stop hosting after this match")
-            .size(15)
-            .text_size(13);
-        switches = switches.push(if app.worker.is_some() && app.hosting_requested {
-            stop_after.on_toggle(Message::StopAfterMatch)
-        } else {
-            stop_after
-        });
-    }
-    let side = column![
-        row![preview, controls.spacing(12)].spacing(14).align_y(Alignment::Center),
-        switches,
-    ]
-    .spacing(6)
-    .align_x(Alignment::End);
+    // Right side: the main buttons only. Session switches sit under the lobby.
+    let side = row![preview, controls.spacing(12)].spacing(14).align_y(Alignment::Center);
     effects::frame(
         container(
             row![container(info).width(Fill).clip(true), side]
                 .spacing(14)
                 .align_y(Alignment::Center),
         )
-        .padding([14, 22])
+        .padding([12, 22])
         .width(Fill)
         .height(bg::STATUS_HEIGHT)
         .center_y(bg::STATUS_HEIGHT)
@@ -417,8 +392,38 @@ fn seat_picker(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// Small game tools under the Game view button: "Stop also exits W3" (live, saved
-/// with the profile) and Exit W3 while the game runs (click twice during a match).
+/// Space between a panel's ornate border and its content.
+const PANEL_PADDING: iced::Padding = iced::Padding {
+    top: 18.0,
+    right: 22.0,
+    bottom: 18.0,
+    left: 22.0,
+};
+
+/// Bottom row of the lobby / current game panel: session switches on the left, how you
+/// are seated on the right. One place for everything that changes this session.
+fn session_bar<'a>(app: &'a App, role: Option<String>) -> Element<'a, Message> {
+    let mut bar = row![game_tools(app)].spacing(16).align_y(Alignment::Center);
+    if app.form.profile.player_host {
+        let stop_after = iced::widget::checkbox(app.stop_after_match)
+            .label("Stop hosting after this match")
+            .size(15)
+            .text_size(13);
+        bar = bar.push(if app.worker.is_some() && app.hosting_requested {
+            stop_after.on_toggle(Message::StopAfterMatch)
+        } else {
+            stop_after
+        });
+    }
+    bar = bar.push(space().width(Fill));
+    if let Some(role) = role {
+        bar = bar.push(muted(role));
+    }
+    bar.into()
+}
+
+/// "Stop also exits W3" (live, saved with the profile) and Exit W3 while the game
+/// runs (click twice during a match).
 fn game_tools(app: &App) -> Element<'_, Message> {
     use super::game_controls::{armed, game_running};
     let mut tools = row![
@@ -572,7 +577,7 @@ fn lobby(app: &App) -> Element<'_, Message> {
         return game_panel(app, game);
     }
     let mut players = column![].spacing(0).width(Fill);
-    let (name, count) = if let Some(lobby) = &app.lobby {
+    let (_name, count) = if let Some(lobby) = &app.lobby {
         if ds_teams(app) {
             // Direct Strike: odd positions (1, 3, 5…) are Team 1, even ones Team 2.
             for (team, title) in [(0u8, "Team 1"), (1u8, "Team 2")] {
@@ -622,20 +627,22 @@ fn lobby(app: &App) -> Element<'_, Message> {
         .lobby
         .as_ref()
         .and_then(|l| l.slots.iter().find(|s| s.own));
-    let observer_name = own.map(|s| s.name.as_str()).unwrap_or("");
-    let own_role = host_role(own, app.form.profile.player_host);
+    // In player mode your own row is in the list already; in observer mode it is not,
+    // so the session bar names you there.
+    let role = match own {
+        Some(slot) if slot.observer => Some(format!("You: {} · Observer", slot.name)),
+        Some(slot) => Some(format!("You: slot {}", slot.number + 1)),
+        None => Some(host_role(None, app.form.profile.player_host)),
+    };
+    let caption = if app.lobby.is_some() {
+        "Players"
+    } else if app.worker.is_some() {
+        "Waiting for the lobby…"
+    } else {
+        "Lobby preview"
+    };
     let contents = column![
-        row![
-            text(name)
-                .font(art::LABEL)
-                .size(21)
-                .color(p::GOLD)
-                .width(Fill),
-            muted(count)
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        iced::widget::rule::horizontal(1),
+        panel_header(caption, count),
         scrollable(container(players).padding(iced::Padding {
             right: 10.0,
             ..Default::default()
@@ -643,44 +650,31 @@ fn lobby(app: &App) -> Element<'_, Message> {
         .style(p::scrollbar)
         .height(Fill),
         iced::widget::rule::horizontal(1),
-        row![
-            art::ghost(30.0),
-            text(observer_name).size(16).width(Fill),
-            row![
-                level_badge(app, observer_name),
-                muted(own_role)
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
+        session_bar(app, role),
     ]
     .spacing(9)
     .height(Fill);
-    let mut body = column![
-        heading(
-            if app.lobby.is_some() {
-                "Lobby"
-            } else {
-                "Lobby Preview"
-            },
-            Icon::Swords
-        ),
+    effects::frame(
         container(contents)
-            .padding(iced::Padding {
-                top: 8.0,
-                right: 24.0,
-                bottom: 22.0,
-                left: 24.0
-            })
+            .padding(PANEL_PADDING)
             .height(Fill)
+            .style(p::panel),
+    )
+}
+
+/// Small gold panel title with a right-aligned detail (count, state).
+fn panel_header<'a>(title: &'a str, detail: String) -> Element<'a, Message> {
+    column![
+        row![
+            text(title).size(16).color(p::GOLD).width(Fill),
+            muted(detail),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        iced::widget::rule::horizontal(1),
     ]
-    .height(Fill);
-    if app.worker.is_some() && app.lobby.is_none() {
-        body = body.push(container(muted(&app.hosting_status)).padding([0, 24]));
-    }
-    effects::frame(container(body).height(Fill).style(p::panel))
+    .spacing(6)
+    .into()
 }
 
 /// How the host's own slot is labelled: the live lobby wins over the profile setting.
@@ -707,7 +701,6 @@ fn toggle<'a>(caption: &'static str) -> Element<'a, Message> {
 /// Labelled rows shown while the host settings are folded: (label, value).
 pub(super) fn settings_rows(app: &App) -> Vec<(&'static str, String)> {
     let profile = &app.form.profile;
-    let number = app.form.number.trim().parse().unwrap_or(profile.next_number);
     let start = if profile.require_full {
         "Full".to_string()
     } else {
@@ -721,13 +714,15 @@ pub(super) fn settings_rows(app: &App) -> Vec<(&'static str, String)> {
         (level, matches) => format!("level {level}+ · {matches}+ matches"),
     };
     let rehost = if profile.rehosts() { "on" } else { "OFF (stops after 1 game)" }.to_string();
-    let mut rows = vec![
-        ("Map", profile.map_label()),
-        ("Next game", profile.lobby_name(number)),
+    let mut rows = vec![("Map", profile.map_label())];
+    if let Some(version) = super::ds_maps::version_row(app) {
+        rows.push(("Map version", version));
+    }
+    rows.extend([
         ("Auto start", start),
         ("DS filter", filter),
         ("Rehost", rehost),
-    ];
+    ]);
     if !profile
         .map
         .as_deref()
@@ -762,9 +757,10 @@ fn settings_grid(app: &App) -> Element<'_, Message> {
         .spacing(8)
         .align_y(Alignment::Center)
     };
-    // Map and game name are long: full width. The short values pair up.
+    // Map and its version are long: full width. The short values pair up.
     let mut grid = column![].spacing(4);
-    let (wide, short) = rows.split_at(2.min(rows.len()));
+    let wide_count = rows.iter().take_while(|(label, _)| label.starts_with("Map") && *label != "Map type").count();
+    let (wide, short) = rows.split_at(wide_count);
     for item in wide {
         grid = grid.push(cell(item));
     }
@@ -1124,17 +1120,7 @@ fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Elemen
 
 fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<'a, Message> {
     let contents = column![
-        row![
-            text(&game.lobby)
-                .font(art::LABEL)
-                .size(21)
-                .color(p::GOLD)
-                .width(Fill),
-            muted(format!("{} other players", game.players.len()))
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        iced::widget::rule::horizontal(1),
+        panel_header("Current game", format!("{} other players", game.players.len())),
         scrollable(
             container(game_players(app, game)).padding(iced::Padding {
                 right: 10.0,
@@ -1144,27 +1130,15 @@ fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<
         .style(p::scrollbar)
         .height(Fill),
         iced::widget::rule::horizontal(1),
-        muted("Bans are saved now; banned players are removed with a native ban when they join a later lobby."),
+        session_bar(app, None),
     ]
     .spacing(9)
     .height(Fill);
     effects::frame(
-        container(
-            column![
-                heading("Current Game", Icon::Swords),
-                container(contents)
-                    .padding(iced::Padding {
-                        top: 8.0,
-                        right: 24.0,
-                        bottom: 22.0,
-                        left: 24.0
-                    })
-                    .height(Fill)
-            ]
-            .height(Fill),
-        )
-        .height(Fill)
-        .style(p::panel),
+        container(contents)
+            .padding(PANEL_PADDING)
+            .height(Fill)
+            .style(p::panel),
     )
 }
 
@@ -1595,7 +1569,8 @@ mod tests {
         app.form.min_ds_level = "10".into();
         let rows = settings_rows(&app);
         let get = |rows: &[(&str, String)], key: &str| rows.iter().find(|r| r.0 == key).map(|r| r.1.clone());
-        assert_eq!(get(&rows, "Next game").as_deref(), Some("Mix Mode DS #8"));
+        assert!(get(&rows, "Next game").is_none(), "the status bar shows the game name");
+        assert!(get(&rows, "Map").is_some());
         assert_eq!(get(&rows, "DS filter").as_deref(), Some("level 10+"));
         assert!(get(&rows, "Auto-exit").is_none());
         assert!(get(&rows, "Map type").is_some(), "no map is not Direct Strike");

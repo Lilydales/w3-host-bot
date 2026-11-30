@@ -295,29 +295,45 @@ fn is_ds(map: Option<&Path>) -> bool {
     map.is_some_and(ghost_reforged::config::is_direct_strike_map)
 }
 
-pub(super) fn hosting_status(app: &App) -> Option<String> {
+/// The selected map is an older listed build.
+fn update_available(app: &App) -> bool {
     let selected = app.form.profile.map.as_deref();
     let state = &app.ds_maps;
-    if !is_ds(selected) || state.report.is_empty() { return None; }
-    if state.checked_map.as_deref() == selected
-        && let Some(line) = state.report.lines().find(|line| line.starts_with("Selected map:"))
-        && line.contains("older listed build; a newer release is listed")
-    {
-        return Some("Direct Strike update available for the selected map. See Options for patch notes.".into());
+    is_ds(selected)
+        && state.checked_map.as_deref() == selected
+        && state
+            .report
+            .lines()
+            .any(|line| line.starts_with("Selected map:") && line.contains("older listed build; a newer release is listed"))
+}
+
+/// Status-bar line: only when there is something to act on.
+pub(super) fn update_line(app: &App) -> Option<String> {
+    update_available(app).then(|| "Direct Strike map update available · see Options".into())
+}
+
+/// Host settings "Map version" value, e.g. "6.5.13f · up to date".
+pub(super) fn version_row(app: &App) -> Option<String> {
+    let state = &app.ds_maps;
+    if !is_ds(app.form.profile.map.as_deref()) {
+        return None;
     }
     let first = state.report.lines().next()?;
-    Some(match first.strip_prefix("Latest listed W3C build: ") {
-        // "Latest listed W3C build: 6.5.13f (stats patch …)" → "Direct Strike 6.5.13f is the latest."
-        Some(rest) => {
-            let build = rest.split_whitespace().next().unwrap_or(rest);
-            match state.report.lines().find(|line| line.starts_with("Selected map:")) {
-                Some(line) if line.contains("matches the latest") => {
-                    format!("Direct Strike {build} is the latest; your map is up to date.")
-                }
-                _ => format!("Direct Strike {build} is the latest listed build."),
-            }
-        }
-        None => first.to_owned(),
+    if let Some(rest) = first.strip_prefix("Latest listed W3C build: ") {
+        let build = rest.split_whitespace().next().unwrap_or(rest);
+        let mine = state.report.lines().find(|line| line.starts_with("Selected map:"));
+        return Some(if update_available(app) {
+            format!("update available · {build} is out")
+        } else if mine.is_some_and(|line| line.contains("matches the latest")) {
+            format!("{build} · up to date")
+        } else {
+            format!("latest listed {build}")
+        });
+    }
+    Some(if first.starts_with("Checking") {
+        "checking…".into()
+    } else {
+        "check failed · see Options".into()
     })
 }
 

@@ -7,6 +7,17 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.41.0 - 2026-12-01
+
+### Changed (Hosting page layout)
+- Status bar is one compact strip (84 px, was 112): line 1 = game name + live state and running time; line 2 = today's totals + the one most important message (sign-in, error, map update available, other notice). Right side holds only Game view and the main buttons, so nothing is cropped.
+- Removed the large "Auto Host" and "Lobby / Lobby Preview / Current Game" panel titles (about 70 px each). Panels start with a small header instead: "Players  1 / 5", "Current game  4 other players".
+- Lobby panel footer is a session bar: "Stop also exits W3", Exit W3, "Stop hosting after this match" and your seat ("You: slot 3" / "You: Name · Observer"). Replaces the ghost / name / role row, which repeated the "(you)" row in player mode.
+- No duplicates: the game name is only in the status bar (removed "Next game" from Host settings and the name from the lobby panel); the player count is only in the lobby panel.
+- Direct Strike map version moved into Host settings ("Map version: 6.5.13f · up to date"); the status bar only mentions the map when an update is available.
+- "Recent kicks" and "Last game" are hidden until there is something to show.
+- Panel content uses one padding that clears the border on all sides.
+
 ## 0.40.0 - 2026-12-01
 
 ### Added
