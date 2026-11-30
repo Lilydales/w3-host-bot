@@ -10,7 +10,7 @@ const FOLDER_SETTING: &str = "w3c-map-folder.json";
 const SEEN_SETTING: &str = "ds-map-notices-seen.json";
 const LIMIT: u64 = 2 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Patch {
     id: u64,

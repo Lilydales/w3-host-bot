@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.36.0 - 2026-11-30
+
+### Added
+- Hosting status bar shows today's totals: "Today: N games · H:MM:SS in game" (matches started as a player; lobby and idle time excluded). Refreshed at start-up, every usage checkpoint and at match start/end.
+
+### Fixed
+- Host / Stop Hosting buttons no longer cropped: buttons on the top row, switches ("Stop also exits W3", Exit W3, "Stop hosting after this match") on the row below; status bar 12 px taller.
+- Header ghost icon no longer cropped by the frame.
+- 0.35.3 test build error: `ds_maps::Patch` now derives `Debug`.
+
 ## 0.35.3 - 2026-11-30
 
 ### Fixed

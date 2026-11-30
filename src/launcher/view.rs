@@ -60,7 +60,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let brand = effects::skin(
         container(
             row![
-                art::ghost(32.0),
+                art::ghost(26.0),
                 text("GHost Reforged")
                     .font(art::DISPLAY)
                     .color(p::GOLD)

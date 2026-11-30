@@ -103,7 +103,8 @@ impl App {
 
     pub(super) fn poll_host(&mut self) {
         self.poll_replay();
-        if self.history.checkpoint(false) && self.page == super::app::Page::History {
+        // Today's totals are shown on the Hosting status bar too.
+        if self.history.checkpoint(false) {
             self.history.refresh_days();
         }
         if self.settings_due.is_some_and(|due| Instant::now() >= due) {

@@ -366,7 +366,8 @@ impl App {
             }
             form.profile.map = Some(map);
         }
-        let history = if store.is_some() { super::history::History::open(directory) } else { Default::default() };
+        let mut history = if store.is_some() { super::history::History::open(directory) } else { Default::default() };
+        history.refresh_days();
         let mut app = Self {
             updates: Default::default(),
             data_directory: directory.to_owned(),

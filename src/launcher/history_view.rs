@@ -24,7 +24,7 @@ impl App {
     }
 
     pub(super) fn history_changed(&mut self) {
-        if self.page == Page::History { self.refresh_history(); }
+        if self.page == Page::History { self.refresh_history(); } else { self.history.refresh_days(); }
     }
 
     fn refresh_history_players(&mut self) {

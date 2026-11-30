@@ -280,8 +280,8 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
             if idle { "Next game" } else { "Preparing" }.into(),
         )
     };
-    // Title, player count and status share one line, so the fixed-height bar has
-    // room for exactly one extra line below (never cropped).
+    // Title, player count and status share one line; today's play totals follow,
+    // then at most one extra line, so the fixed-height bar never crops.
     let mut info = column![
         row![
             text(title).font(art::LABEL).size(24).color(p::GOLD),
@@ -290,8 +290,9 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         ]
         .spacing(14)
         .align_y(Alignment::Center),
+        one_line(&today_line(app), 13, p::TEXT),
     ]
-    .spacing(4);
+    .spacing(3);
     // At most one extra line, most important first: sign-in problem, error notice,
     // other notice, Direct Strike map status. Everything is also in Activity.
     let notice = (!app.notice.is_empty() && app.notice != app.hosting_status)
@@ -335,24 +336,28 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .on_press(Message::TogglePreview),
         true,
     );
-    let mut hosting_controls = column![controls.spacing(12)].spacing(6).align_x(Alignment::End);
+    // Right side: buttons on top, small switches underneath, both rows right-aligned.
+    let mut switches = row![game_tools(app)].spacing(14).align_y(Alignment::Center);
     if app.form.profile.player_host {
         let stop_after = iced::widget::checkbox(app.stop_after_match)
             .label("Stop hosting after this match")
             .size(15)
             .text_size(13);
-        hosting_controls = hosting_controls.push(if app.worker.is_some() && app.hosting_requested {
+        switches = switches.push(if app.worker.is_some() && app.hosting_requested {
             stop_after.on_toggle(Message::StopAfterMatch)
         } else {
             stop_after
         });
     }
-    let side = column![preview, game_tools(app)]
-        .spacing(4)
-        .align_x(Alignment::End);
+    let side = column![
+        row![preview, controls.spacing(12)].spacing(14).align_y(Alignment::Center),
+        switches,
+    ]
+    .spacing(6)
+    .align_x(Alignment::End);
     effects::frame(
         container(
-            row![container(info).width(Fill).clip(true), side, hosting_controls]
+            row![container(info).width(Fill).clip(true), side]
                 .spacing(14)
                 .align_y(Alignment::Center),
         )
@@ -362,6 +367,25 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .center_y(bg::STATUS_HEIGHT)
         .style(p::panel),
     )
+}
+
+/// "Today: 3 games · 1:12:05 in game" (games started as a player, time in a match only).
+fn today_line(app: &App) -> String {
+    let history = &app.history;
+    let today = history
+        .days
+        .iter()
+        .find(|day| Some(day.date.as_str()) == history.today.as_deref());
+    match today {
+        Some(day) => format!(
+            "Today: {} {} · {} in game",
+            day.games,
+            if day.games == 1 { "game" } else { "games" },
+            super::journal::duration(day.playing)
+        ),
+        None if history.error.is_some() => "Today: play totals unavailable (see History)".into(),
+        None => "Today: 0 games · 0:00 in game".into(),
+    }
 }
 
 /// "Your seat" only matters when playing as host on a Direct Strike map.

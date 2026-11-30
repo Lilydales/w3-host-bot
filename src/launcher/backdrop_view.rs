@@ -22,7 +22,7 @@ pub const COLUMNS_GAP: f32 = 12.0;
 pub const PREVIEW_GAP: f32 = 14.0;
 pub const PREVIEW_HEIGHT: f32 = 244.0;
 /// Hosting page: status bar above the two columns, and the columns' width shares.
-pub const STATUS_HEIGHT: f32 = 96.0;
+pub const STATUS_HEIGHT: f32 = 108.0;
 pub const ROW_GAP: f32 = 12.0;
 pub const SETTINGS_PORTION: u16 = 2;
 pub const LOBBY_PORTION: u16 = 3;
