@@ -226,8 +226,19 @@ impl App {
     pub(super) fn queue_settings(&mut self) {
         self.notice.clear();
         self.notice_error = false;
-        if self.worker.is_some() {
-            self.settings_due = Some(Instant::now() + Duration::from_millis(500));
+        // Hosting: applied live. Not hosting: saved to the profile. Both after a short
+        // pause, so typing does not save on every key.
+        self.settings_due = Some(Instant::now() + Duration::from_millis(500));
+    }
+
+    /// Saves the profile when it is valid. A half-typed field (e.g. an empty number)
+    /// is simply not saved yet; Host still reports it. Real storage errors are shown.
+    pub(super) fn save_quietly(&mut self) {
+        if self.store.is_none() || self.form.read().is_err() {
+            return;
+        }
+        if let Err(error) = self.save() {
+            self.notify(Err(error), "");
         }
     }
 
@@ -326,6 +337,7 @@ impl App {
 
     pub(super) fn apply_settings(&mut self) {
         if self.worker.is_none() {
+            self.save_quietly();
             return;
         }
         let result = self.form.read().and_then(|profile| {

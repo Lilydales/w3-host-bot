@@ -640,6 +640,9 @@ impl App {
                     worker.send(Control::Stop);
                     self.hosting_status = "Stopping…".into();
                 } else {
+                    // Keep the last edits (a pending auto-save may not have run yet).
+                    self.settings_due = None;
+                    self.save_quietly();
                     return iced::window::close(id);
                 }
             }

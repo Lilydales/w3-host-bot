@@ -505,3 +505,24 @@ fn player_and_observer_hosts_keep_separate_rehost_switches() {
     let loaded: super::profile::Profile = serde_json::from_value(saved).unwrap();
     assert!(loaded.player_rehost);
 }
+
+#[test]
+fn profile_switches_save_immediately_and_stay_per_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path(), None);
+    let _ = app.update(Message::NewProfile);
+    assert_eq!(app.profiles.selected, 1);
+    // Turn the welcome off in the second profile, without Save or Host.
+    let _ = app.update(Message::Welcome(false));
+    assert!(!app.profiles.items[1].welcome.enabled, "saved at once");
+    assert!(app.profiles.items[0].welcome.enabled, "the first profile is untouched");
+    let _ = app.update(Message::SelectProfile(0));
+    assert!(app.form.profile.welcome.enabled);
+    let _ = app.update(Message::SelectProfile(1));
+    assert!(!app.form.profile.welcome.enabled);
+    // Survives a restart.
+    drop(app);
+    let app = App::new(dir.path(), None);
+    assert!(!app.profiles.items[1].welcome.enabled);
+    assert!(app.profiles.items[0].welcome.enabled);
+}

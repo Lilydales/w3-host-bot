@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.45.1 - 2026-12-01
+
+### Fixed
+- Profile settings save on their own when not hosting: switches (welcome, Direct Strike only, level line, rehost, commands…) save at once; typed fields and the welcome editor save 0.5 s after you stop typing. Closing the app also saves. A half-typed invalid field is not saved until it is valid (Host still reports it). Each profile keeps its own settings. Test: `profile_switches_save_immediately_and_stay_per_profile`.
+
 ## 0.45.0 - 2026-12-01
 
 ### Added
