@@ -1,5 +1,8 @@
 # Direct Strike W3C-mode patch (reference)
 
+The bot does this itself since v0.44.0 (`src/w3c_patch.rs`, Get W3C copy). This Python
+version is kept as a reference and for manual use.
+
 Verified on **Direct Strike 6.5.13f** (Hive / DS Report build `5Direct Strike 6_5_13f`,
 76,666,124 bytes, JASS script `war3map.j`, 1,378,381 bytes). Not yet tested in a live game.
 

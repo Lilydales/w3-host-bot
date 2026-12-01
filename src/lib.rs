@@ -17,6 +17,7 @@ pub mod replay;
 pub mod stats;
 pub mod transport;
 pub mod welcome;
+pub mod w3c_patch;
 pub mod window_capture;
 
 pub mod background;

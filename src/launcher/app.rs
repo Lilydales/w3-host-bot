@@ -44,6 +44,11 @@ pub enum Message {
     DsMapChecked(Result<super::ds_maps::CheckResult, String>),
     DismissDsMapNotice,
     OpenDsMapNotes,
+    /// Download (if needed) and make the W3C-mode copy of Direct Strike.
+    PrepareW3cCopy,
+    W3cCopyReady(Result<PathBuf, String>),
+    UseW3cCopy,
+    KeepSixPlayers(bool),
     History(super::history_view::HistoryAction),
     UpdateChecked(Result<Option<super::updates::Release>, String>),
     /// Periodic update check (every minute).
@@ -755,7 +760,9 @@ impl App {
             }
             Message::PickDsMapFolder | Message::DsMapFolderPicked(_) | Message::CheckDsMap
             | Message::DsMapChecked(_) | Message::AutoCheckDsMap
-            | Message::DismissDsMapNotice | Message::OpenDsMapNotes => {},
+            | Message::DismissDsMapNotice | Message::OpenDsMapNotes
+            | Message::PrepareW3cCopy | Message::W3cCopyReady(_) | Message::UseW3cCopy
+            | Message::KeepSixPlayers(_) => {},
             Message::Page(page) => {
                 if page == Page::History { self.refresh_history(); }
                 if page == Page::Options { self.refresh_ban_entries(); }

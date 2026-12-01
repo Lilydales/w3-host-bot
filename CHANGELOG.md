@@ -7,6 +7,14 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.44.0 - 2026-12-01
+
+### Added
+- Make a W3C-rules copy of Direct Strike inside the bot (`src/w3c_patch.rs`, port of `tools/ds-w3c-patch`): W3C mode always on (the Player 24 = "FLO" check removed), and by default without the W3C "exactly 6 players" end. Matched by code shape, so renamed functions in later map versions still work; refuses when the shape is not found exactly once. Only `war3map.j` changes; the copy is read back and checked before it is saved, written as a new file in `Documents/Warcraft III/Maps/GHost W3C`, never over an existing one. The original map is never changed.
+- One-click from the main screen: the Hosting status bar shows "Direct Strike X is out · Get W3C copy ▸", then "W3C copy ready · Use it ▸" (selects it for hosting when not hosting). The new-map popup has a "Get W3C copy" button. Options → Direct Strike keeps Make / Use buttons and the "Keep the W3C 6-player rule" switch.
+- W3Champions download warning: when the W3Champions map list or download fails (links may have changed), the status bar and Options show it in red and Activity logs it once.
+- Version check recognises the copies ("… 6.5.13f W3C any-size.w3x" counts as 6.5.13f).
+
 ## 0.43.0 - 2026-12-01
 
 ### Added

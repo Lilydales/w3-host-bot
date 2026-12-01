@@ -2,12 +2,15 @@
 use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}, time::Duration};
 use serde::Deserialize;
 use iced::{Color, Element, Fill, Task, widget::{column, container, opaque, row, scrollable, space, stack, text}};
-use super::{app::{App, Message}, widgets::{action, muted}};
+use super::{app::{App, Message}, effects, palette as p, widgets::{action, muted}};
 
 const PATCHES: &str = "https://www.ds-report.com/api/w3c-patches";
 const NOTES: &str = "https://www.ds-report.com/api/patch-notes?page=0";
 const FOLDER_SETTING: &str = "w3c-map-folder.json";
 const SEEN_SETTING: &str = "ds-map-notices-seen.json";
+const W3C_SETTING: &str = "ds-w3c-options.json";
+/// Where W3C-mode copies go (never the W3Champions folder).
+const W3C_FOLDER: &str = "Warcraft III/Maps/GHost W3C";
 const LIMIT: u64 = 2 * 1024 * 1024;
 /// W3Champions' public map list (no login), as used by w3champions.com.
 const ACTIVE_MODES: &str = "https://website-backend.w3champions.com/api/ladder/active-modes";
@@ -123,6 +126,8 @@ struct Note { title: String, note: String }
 pub(super) struct CheckResult {
     report: String,
     notice: Option<MapNotice>,
+    /// W3Champions' map list or download did not work (its links may have changed).
+    w3c_warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +156,12 @@ pub(super) struct State {
     notice_error: Option<String>,
     notice: Option<MapNotice>,
     seen: BTreeSet<String>,
+    w3c_warning: Option<String>,
+    /// Keep the W3C "exactly 6 players" rule in W3C copies (saved).
+    keep_six: bool,
+    preparing: bool,
+    prepared: Option<PathBuf>,
+    prepare_error: Option<String>,
 }
 
 impl State {
@@ -159,7 +170,9 @@ impl State {
             .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok());
         let seen = std::fs::read(directory.join(SEEN_SETTING)).ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { folder, seen, ..Self::default() }
+        let keep_six = std::fs::read(directory.join(W3C_SETTING)).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(false);
+        Self { folder, seen, keep_six, ..Self::default() }
     }
 }
 
@@ -196,7 +209,66 @@ fn build(name: &str) -> Option<String> {
 
 fn map_build(path: &Path) -> Option<String> {
     if !path.extension()?.eq_ignore_ascii_case("w3x") { return None; }
-    build(path.file_stem()?.to_str()?)
+    let stem = path.file_stem()?.to_str()?;
+    // Our W3C-mode copies keep the version of the map they were made from.
+    let stem = stem.strip_suffix(ANY_SIZE_SUFFIX).or_else(|| stem.strip_suffix(W3C_SUFFIX)).unwrap_or(stem);
+    build(stem)
+}
+
+const W3C_SUFFIX: &str = " W3C";
+const ANY_SIZE_SUFFIX: &str = " W3C any-size";
+
+/// W3Champions' current Direct Strike path, or a short reason why it is unavailable.
+fn w3c_map_path(agent: &ureq::Agent) -> Result<String, String> {
+    let response = agent
+        .get(ACTIVE_MODES)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|error| format!("map list unavailable ({error})"))?;
+    let mut bytes = vec![];
+    response
+        .into_reader()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("map list unavailable ({error})"))?;
+    let modes: Vec<ActiveMode> = serde_json::from_slice(&bytes)
+        .map_err(|_| "map list format changed".to_owned())?;
+    w3c_direct_strike(&modes)
+        .map(str::to_owned)
+        .ok_or_else(|| "Direct Strike is not in the W3Champions map list".to_owned())
+}
+
+/// Downloads (if needed) W3Champions' Direct Strike map and makes its W3C-mode copy in
+/// `Documents/Warcraft III/Maps/GHost W3C`. Returns the copy; an existing copy is reused.
+fn prepare(folder: Option<PathBuf>, keep_six: bool) -> Result<PathBuf, String> {
+    let folder = folder.ok_or("Choose the W3C map folder in Options → Direct Strike first.")?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .redirects(0)
+        .user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let path = w3c_map_path(&agent).map_err(|error| format!("W3Champions: {error}."))?;
+    download_if_missing(&folder, &path)?;
+    let name = file_name_of(&path).ok_or("W3Champions listed an unexpected map file name.")?;
+    let source = folder.join(name);
+    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).ok_or("Unexpected map name.")?;
+    let out = super::maps::documents_directory()
+        .ok_or("Cannot locate Documents / Warcraft III / Maps.")?
+        .join(W3C_FOLDER);
+    let target = out.join(format!("{stem}{}.w3x", if keep_six { W3C_SUFFIX } else { ANY_SIZE_SUFFIX }));
+    if !target.exists() {
+        ghost_reforged::w3c_patch::patch_file(&source, &target, keep_six)?;
+    }
+    Ok(target)
+}
+
+async fn prepare_async(folder: Option<PathBuf>, keep_six: bool) -> Result<PathBuf, String> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("ghost-ds-w3c-copy".into())
+        .spawn(move || { let _ = tx.send(prepare(folder, keep_six)); })
+        .map_err(|error| error.to_string())?;
+    rx.await.map_err(|_| "Making the W3C copy was interrupted.".to_owned())?
 }
 
 fn latest(patches: &[Patch]) -> Option<(&Patch, String)> {
@@ -253,30 +325,18 @@ fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResu
         report.push_str(&format!("\nSelected map: {name} ({status})."));
     }
     // Fetch W3Champions' current Direct Strike file into the W3C folder when it is missing.
+    let mut w3c_warning = None;
     if let Some(folder) = &folder {
-        let modes = agent
-            .get(ACTIVE_MODES)
-            .set("Accept", "application/json")
-            .call()
-            .map_err(|error| error.to_string())
-            .and_then(|response| {
-                let mut bytes = vec![];
-                response.into_reader().take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                serde_json::from_slice::<Vec<ActiveMode>>(&bytes).map_err(|e| e.to_string())
-            });
-        match modes {
-            Ok(modes) => match w3c_direct_strike(&modes) {
-                Some(path) => match download_if_missing(folder, path) {
-                    Ok(Some(name)) => {
-                        report.push_str(&format!("\nDownloaded from W3Champions: {name}"));
-                        if let Some(notice) = &mut notice { notice.downloaded = Some(name); }
-                    }
-                    Ok(None) => {}
-                    Err(error) => report.push_str(&format!("\n{error}")),
-                },
-                None => report.push_str("\nW3Champions does not list a Direct Strike map right now."),
-            },
-            Err(_) => report.push_str("\nW3Champions map list unavailable; nothing downloaded."),
+        match w3c_map_path(&agent).and_then(|path| download_if_missing(folder, &path)) {
+            Ok(Some(name)) => {
+                report.push_str(&format!("\nDownloaded from W3Champions: {name}"));
+                if let Some(notice) = &mut notice { notice.downloaded = Some(name); }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                report.push_str(&format!("\nW3Champions download: {error}"));
+                w3c_warning = Some(error);
+            }
         }
     }
     if let Some(folder) = folder {
@@ -321,7 +381,7 @@ fn check(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResu
         }
         Err(_) => report.push_str("\nPatch notes unavailable; the release and folder check still completed."),
     }
-    Ok(CheckResult { report, notice })
+    Ok(CheckResult { report, notice, w3c_warning })
 }
 
 async fn check_async(folder: Option<PathBuf>, selected: Option<PathBuf>) -> Result<CheckResult, String> {
@@ -352,7 +412,7 @@ impl App {
     }
 
     pub(super) fn ds_map_message(&mut self, message: &Message) -> Option<Task<Message>> {
-        if matches!(message, Message::DismissDsMapNotice | Message::OpenDsMapNotes) {
+        if matches!(message, Message::DismissDsMapNotice | Message::OpenDsMapNotes | Message::PrepareW3cCopy) {
             if let Some(build) = visible_notice(self).map(|notice| notice.newest.clone()) {
                 self.ds_maps.seen.insert(build);
                 self.ds_maps.notice_error = save_setting(&self.data_directory, SEEN_SETTING, &self.ds_maps.seen)
@@ -362,7 +422,9 @@ impl App {
                     return Some(Task::done(Message::Page(super::app::Page::Options)));
                 }
             }
-            return Some(Task::none());
+            if !matches!(message, Message::PrepareW3cCopy) {
+                return Some(Task::none());
+            }
         }
         let state = &mut self.ds_maps;
         match message {
@@ -386,6 +448,51 @@ impl App {
                 }
                 Some(Task::none())
             }
+            Message::PrepareW3cCopy => {
+                if state.preparing {
+                    return Some(Task::none());
+                }
+                state.preparing = true;
+                state.prepare_error = None;
+                Some(Task::perform(prepare_async(state.folder.clone(), state.keep_six), Message::W3cCopyReady))
+            }
+            Message::W3cCopyReady(result) => {
+                state.preparing = false;
+                match result {
+                    Ok(path) => {
+                        state.prepared = Some(path.clone());
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        self.log(&format!("W3C copy ready · {name}"));
+                    }
+                    Err(error) => {
+                        let error: String = error.chars().take(200).collect();
+                        state.prepare_error = Some(error.clone());
+                        self.log(&format!("W3C copy failed · {error}"));
+                    }
+                }
+                Some(Task::none())
+            }
+            Message::UseW3cCopy => {
+                let Some(path) = state.prepared.clone() else { return Some(Task::none()); };
+                if self.worker.is_some() {
+                    self.notify(Err("Stop hosting first, then use the W3C copy.".into()), "");
+                    return Some(Task::none());
+                }
+                if self.form.profile.automatic_name {
+                    self.form.profile.lobby_pattern = super::map_name::pattern(&path);
+                }
+                self.form.profile.map = Some(path);
+                let result = self.save();
+                self.notify(result, "W3C copy selected for hosting.");
+                return Some(self.begin_ds_check());
+            }
+            Message::KeepSixPlayers(value) => {
+                state.keep_six = *value;
+                state.prepared = None;
+                state.folder_error = save_setting(&self.data_directory, W3C_SETTING, value).err()
+                    .map(|error| format!("Could not save the W3C copy option: {error}"));
+                Some(Task::none())
+            }
             Message::AutoCheckDsMap => Some(self.auto_ds_check()),
             Message::CheckDsMap => Some(self.begin_ds_check()),
             Message::DsMapChecked(result) => {
@@ -394,6 +501,16 @@ impl App {
                     Ok(result) => {
                         state.report = result.report.clone();
                         state.notice = result.notice.clone();
+                        if result.w3c_warning.is_some() && result.w3c_warning != state.w3c_warning {
+                            let line = format!(
+                                "W3Champions map download not working · {} · the links may have changed",
+                                result.w3c_warning.as_deref().unwrap_or("")
+                            );
+                            state.w3c_warning = result.w3c_warning.clone();
+                            self.log(&line);
+                            return Some(Task::none());
+                        }
+                        state.w3c_warning = result.w3c_warning.clone();
                     }
                     Err(error) => {
                         let error: String = error.chars().take(160).collect();
@@ -424,9 +541,50 @@ fn update_available(app: &App) -> bool {
             .any(|line| line.starts_with("Selected map:") && line.contains("older listed build; a newer release is listed"))
 }
 
-/// Status-bar line: only when there is something to act on.
-pub(super) fn update_line(app: &App) -> Option<String> {
-    update_available(app).then(|| "Direct Strike map update available · see Options".into())
+fn link<'a>(caption: &'a str, message: Option<Message>) -> Element<'a, Message> {
+    let enabled = message.is_some();
+    effects::hover(
+        iced::widget::button(text(caption).size(13).color(if enabled { p::GOLD } else { p::MUTED }))
+            .padding([0, 4])
+            .style(p::inset)
+            .on_press_maybe(message),
+        enabled,
+    )
+}
+
+fn line<'a>(value: String, color: Color) -> Element<'a, Message> {
+    text(value).size(13).color(color).into()
+}
+
+/// Status-bar part for Direct Strike maps: progress, a ready copy, an update to get, or
+/// a W3Champions warning. `None` when there is nothing to act on.
+pub(super) fn status_action(app: &App) -> Option<Element<'_, Message>> {
+    let state = &app.ds_maps;
+    if state.preparing {
+        return Some(line("Getting the W3C copy of Direct Strike…".into(), p::MUTED));
+    }
+    if let Some(error) = &state.prepare_error {
+        return Some(row![line(format!("W3C copy failed: {error}"), p::ERROR), link("Retry ▸", Some(Message::PrepareW3cCopy))]
+            .spacing(6).align_y(iced::Alignment::Center).into());
+    }
+    if let Some(path) = state.prepared.as_ref().filter(|path| app.form.profile.map.as_ref() != Some(*path)) {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let idle = app.worker.is_none();
+        return Some(row![
+            line(format!("W3C copy ready: {name}"), p::GOLD),
+            link(if idle { "Use it ▸" } else { "Use it (stop hosting first)" }, idle.then_some(Message::UseW3cCopy)),
+        ].spacing(6).align_y(iced::Alignment::Center).into());
+    }
+    if update_available(app) {
+        let newest = state.notice.as_ref().map(|n| n.newest.clone()).unwrap_or_default();
+        return Some(row![
+            line(format!("Direct Strike {newest} is out"), p::GOLD),
+            link("Get W3C copy ▸", Some(Message::PrepareW3cCopy)),
+        ].spacing(6).align_y(iced::Alignment::Center).into());
+    }
+    state.w3c_warning.as_ref().map(|warning| {
+        line(format!("W3Champions map download not working ({warning}) · links may have changed"), p::ERROR)
+    })
 }
 
 /// Host settings "Map version" value, e.g. "6.5.13f · up to date".
@@ -480,8 +638,10 @@ pub(super) fn modal<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a,
             Some(name) => format!("Downloaded to your W3C map folder: {name}. Your selected map stays unchanged until you choose the new one."),
             None => "Your selected map stays unchanged.".to_owned(),
         }),
+        muted("Get W3C copy downloads the map if needed and makes a W3C-rules copy in Maps / GHost W3C."),
         row![space().width(Fill), action("Map update options", Message::OpenDsMapNotes, true),
-            action("Dismiss", Message::DismissDsMapNotice, true)].spacing(10),
+            action("Dismiss", Message::DismissDsMapNotice, true),
+            action("Get W3C copy", Message::PrepareW3cCopy, !app.ds_maps.preparing)].spacing(10),
     ].spacing(12);
     stack![base,
         opaque(container(space()).width(Fill).height(Fill).style(|_| container::Style {
@@ -503,7 +663,29 @@ pub(super) fn section(app: &App) -> Element<'_, Message> {
         muted("Checks automatically when you open the bot or start Direct Strike hosting, then every 15 minutes. When W3Champions has a Direct Strike file that is not in the W3C folder yet, it is downloaded there (never replacing a file). Your selected map is not changed."),
         muted(state.folder_error.as_deref().unwrap_or("")),
         muted(state.notice_error.as_deref().unwrap_or("")),
-        muted(&state.report)].spacing(8).into()
+        text(state.w3c_warning.as_deref().map(|w| format!("W3Champions map download not working: {w}. The links may have changed; please report it.")).unwrap_or_default())
+            .size(13).color(p::ERROR),
+        muted(&state.report),
+        iced::widget::rule::horizontal(1),
+        text("W3C copy").size(18).color(p::GOLD),
+        muted("Makes a copy of the latest W3Champions Direct Strike map with W3C rules always on (results, -draw, Fast Finish, teams), \
+               in Documents / Warcraft III / Maps / GHost W3C. The original is never changed."),
+        iced::widget::toggler(state.keep_six)
+            .label("Keep the W3C 6-player rule (the game ends after 10 s if there are not exactly 6 players)")
+            .size(19)
+            .text_size(13)
+            .on_toggle(Message::KeepSixPlayers),
+        row![
+            action("Make W3C copy", Message::PrepareW3cCopy, !state.preparing),
+            action("Use W3C copy", Message::UseW3cCopy, state.prepared.is_some() && app.worker.is_none()),
+        ].spacing(8),
+        muted(match (&state.prepared, state.preparing) {
+            (_, true) => "Working…".to_owned(),
+            (Some(path), _) => format!("Ready: {}", path.display()),
+            _ => String::new(),
+        }),
+        text(state.prepare_error.clone().unwrap_or_default()).size(13).color(p::ERROR),
+    ].spacing(8).into()
 }
 
 #[cfg(test)]
@@ -519,6 +701,8 @@ mod tests {
         let path = w3c_direct_strike(&modes).unwrap();
         assert_eq!(file_name_of(path), Some("5335_Direct Strike 6.5.13f.w3x"));
         assert_eq!(map_build(Path::new(path)).as_deref(), Some("6.5.13f"));
+        assert_eq!(map_build(Path::new("5335_Direct Strike 6.5.13f W3C any-size.w3x")).as_deref(), Some("6.5.13f"));
+        assert_eq!(map_build(Path::new("5335_Direct Strike 6.5.13f W3C.w3x")).as_deref(), Some("6.5.13f"));
         for bad in ["W3Champions/..\\x.w3x", "W3Champions/a:b.w3x", "W3Champions/x.exe", "W3Champions/", "W3Champions/.hidden.w3x"] {
             assert!(file_name_of(bad).is_none(), "{bad}");
         }

@@ -49,7 +49,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 
 ## Direct Strike W3C-mode patch
 
-- Done by hand for 6.5.13f; details, exact code and a reference patcher in `tools/ds-w3c-patch/` (no need to re-share the map). Next: port the patcher to Rust as a separate `ds-w3c-patch` binary in this repo, and offer "Make W3C copy" from the map-update popup. It must refuse when the expected code blocks are not found.
+- Done by hand for 6.5.13f; details, exact code and a reference patcher in `tools/ds-w3c-patch/` (no need to re-share the map). Done in v0.44.0: `src/w3c_patch.rs` (in-app, Get W3C copy / Use it). Check each new map version once in a private lobby.
 - Map download (v0.43.0): W3Champions public routes, confirmed by the user's browser and W3C's website code (`src/services/MapsService.ts`, `src/store/ranking/types.ts`): `GET website-backend.w3champions.com/api/ladder/active-modes` (mode 1101 "Direct Strike 3v3", map name "Direct Strike", path `W3Champions/5335_Direct Strike 6.5.13f.w3x`) and `GET update-service.w3champions.com/api/maps/download?mapPath=<path>`. Not an official API: if it changes, the bot reports it and nothing is saved. Other W3C map routes (files, checksums) need admin login and are not used.
 
 ## Bans

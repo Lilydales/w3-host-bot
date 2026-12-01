@@ -279,7 +279,7 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
     let notice = (!app.notice.is_empty() && app.notice != app.hosting_status)
         .then(|| (app.notice.as_str(), if app.notice_error { p::ERROR } else { p::MUTED }));
     // Only actionable map news reaches the bar; the version is in Host settings.
-    let ds = super::ds_maps::update_line(app);
+    let ds = super::ds_maps::status_action(app);
     let today = text(today_line(app)).size(13).color(p::TEXT);
     let second: Element<'_, Message> = if app.battlenet == Some(ghost_reforged::battlenet::State::SignedOut) {
         row![
@@ -298,13 +298,15 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .align_y(Alignment::Center)
         .into()
     } else {
-        let extra = notice
-            .filter(|(_, c)| *c == p::ERROR)
-            .map(|(line, color)| (line.to_owned(), color))
-            .or_else(|| ds.map(|line| (line, p::GOLD)))
-            .or_else(|| notice.map(|(line, color)| (line.to_owned(), color)));
+        // Priority: error notice, Direct Strike map action, other notice.
+        let error = notice.filter(|(_, c)| *c == p::ERROR);
+        let extra: Option<Element<'_, Message>> = match (error, ds) {
+            (Some((line, color)), _) => Some(one_line(line, 13, color)),
+            (None, Some(action)) => Some(action),
+            (None, None) => notice.map(|(line, color)| one_line(line, 13, color)),
+        };
         match extra {
-            Some((line, color)) => row![today, muted("·"), one_line(&line, 13, color)]
+            Some(extra) => row![today, muted("·"), extra]
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
