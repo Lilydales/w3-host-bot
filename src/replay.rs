@@ -69,14 +69,16 @@ fn map_from_settings(encoded: &[u8]) -> String {
             plain.push(if mask & (1 << (i + 1)) == 0 { byte.wrapping_sub(1) } else { byte });
         }
     }
+    // 13 bytes of game settings (flags, map size, checksum) come before the map path.
     plain
+        .get(13..)
+        .unwrap_or_default()
         .split(|&b| b == 0)
         .map(|piece| String::from_utf8_lossy(piece).into_owned())
         .find(|piece| {
             let lower = piece.to_ascii_lowercase();
             lower.ends_with(".w3x") || lower.ends_with(".w3m")
         })
-        .map(|piece| piece.trim_start_matches(|c: char| !c.is_ascii_graphic()).to_owned())
         .unwrap_or_default()
 }
 
@@ -336,7 +338,7 @@ mod tests {
             encoded.extend(chunk.iter().map(|b| b + 1));
         }
         let map = map_from_settings(&encoded);
-        assert!(map.ends_with("5335_Direct Strike 6.5.13f.w3x"), "{map}");
+        assert_eq!(map, "Maps\\Download\\5335_Direct Strike 6.5.13f.w3x");
         let summary = Summary { map, ..Summary::default() };
         assert_eq!(summary.is_direct_strike(), Some(true));
         let other = Summary { map: "Maps\\Legion TD.w3x".into(), ..Summary::default() };

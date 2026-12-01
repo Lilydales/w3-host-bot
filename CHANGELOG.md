@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.46.3 - 2026-12-02
+
+### Fixed
+- Map name from a replay: skip the 13 settings bytes before the path, so the name is clean (checked on a real W3C replay: `Maps/W3Champions\5335_Direct Strike 6.5.12e_w3c.w3x`, recognised as Direct Strike).
+
 ## 0.46.2 - 2026-12-02
 
 ### Added
