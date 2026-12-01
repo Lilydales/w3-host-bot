@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.45.4 - 2026-12-01
+
+### Fixed
+- Test `reading_a_replay_bans_by_rule_and_a_missing_one_asks_for_the_folder` updated for the 0.45.3 retry: the first missing replay plans a retry (no folder prompt yet); a second failure asks for the Replay folder. No behaviour change.
+
 ## 0.45.3 - 2026-12-01
 
 ### Changed

@@ -634,8 +634,15 @@ mod tests {
             players: vec!["Early#2".into(), "Late#3".into()],
             ..Default::default()
         });
+        // First failure: no folder prompt yet, a retry is planned for the next lobby.
+        app.replay_read(Err(ReplayError::Missing("LastReplay.w3g was not found.".into())));
+        assert!(!app.replay_missing);
+        assert!(app.replay_retry.is_some(), "retried when the next lobby is created");
+        // The retry also fails: now ask for the Replay folder, and do not retry again.
+        app.replay_retry = None;
         app.replay_read(Err(ReplayError::Missing("LastReplay.w3g was not found.".into())));
         assert!(app.replay_missing);
+        assert!(app.replay_retry.is_none());
         app.replay_read(Ok(summary()));
         assert!(!app.replay_missing);
         let game = app.last_game.as_ref().unwrap();
