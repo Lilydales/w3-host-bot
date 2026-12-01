@@ -60,3 +60,7 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 
 - Tested (v0.45.1, live lobby): colour codes sent by the bot (`SendGameChatMessage`) are accepted and echoed back with the code, but the game shows the line in its normal lobby colour. Removed in v0.45.2; do not retry for lobby chat.
 - Message length: the real Warcraft III lobby chat limit is not confirmed (reports range 120–255). "Max characters per message" setting (default 240) and up to 3 welcome messages.
+
+## Direct Strike level from replays
+
+- Decoded (v0.45.5 notes, `tools/ds-level/`): every player's DS save is in the replay (`LoadData` sync), cipher + level formula from war3map.j. Sample replay gives Amme 149, guccimane27 137, Dainis 172, Albatros 157, IceMaN 30, L0v31yC0rn 801. Confirmed against the end panel; built in v0.46.0 (`src/ds_level.rs`, History `ds_levels`). Re-check after each Direct Strike map update (cipher `gE`, `Kia`/`zZa`). Possible later: use it in the DS filter for players not on W3C.

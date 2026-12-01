@@ -7,6 +7,19 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.46.0 - 2026-12-02
+
+### Added
+- Direct Strike level for every player, read from the match replay (`src/ds_level.rs`): each player's map save is recorded in the replay (`LoadData` sync); the bot decodes it with the map's cipher and computes the level with the map's formula, the same number as the end panel. Checked against a real 6.5.13f replay and its end panel.
+- Saved per player in History (`ds_levels` table, newest wins). Shown as "Lv 157 · DS save" in the lobby and "Lv 157 · from DS save" in Last game / Current game for players W3Champions does not know (or when the W3C lookup failed). W3Champions data still wins when present; the DS filter still uses W3Champions only.
+- Activity logs "Replay · Direct Strike levels: …" after each DS match. If a new map version changes the save format, it logs that the levels could not be read and shows nothing rather than a wrong level.
+- Tests: cipher/XP/level (`ds_level`), save collection from replay time slots, History level storage.
+
+## 0.45.5 - 2026-12-02
+
+### Documentation
+- `tools/ds-level/`: how to read every player's Direct Strike profile level from a replay (save data synced as `LoadData`, map cipher, XP sum and level formula from war3map.j), with a reference Python decoder. Not used by the bot yet. No bot changes.
+
 ## 0.45.4 - 2026-12-01
 
 ### Fixed

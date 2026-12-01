@@ -107,6 +107,8 @@ pub(super) struct History {
     /// Games each player started with you under this bot: lower-case name →
     /// (games, local date of the most recent one). Only this bot's own history.
     together: std::collections::HashMap<String, (u64, String)>,
+    /// Direct Strike level from each player's latest replay save: lower-case name → level.
+    levels: std::collections::HashMap<String, u32>,
 }
 
 impl History {
@@ -184,6 +186,47 @@ impl History {
     }
 
     pub fn active_match(&self) -> Option<i64> { self.active }
+
+    /// Saves Direct Strike levels read from a replay (newest wins).
+    pub fn record_levels(&mut self, levels: &[(String, u32, u64)]) {
+        if self.db.is_none() || levels.is_empty() {
+            return;
+        }
+        let seen = local_stamp(unix_now()).unwrap_or_default();
+        let mut sql = "BEGIN;".to_owned();
+        for (name, level, xp) in levels {
+            let _ = write!(
+                sql,
+                "INSERT INTO ds_levels VALUES ({},{level},{xp},{}) ON CONFLICT(player) DO UPDATE \
+                 SET level=excluded.level, xp=excluded.xp, seen=excluded.seen;",
+                literal(name),
+                literal(&seen)
+            );
+        }
+        sql.push_str("COMMIT;");
+        if self.sql(&sql).is_none()
+            && let Some(db) = &self.db
+        {
+            let _ = db.exec("ROLLBACK");
+        }
+        self.refresh_levels();
+    }
+
+    pub fn refresh_levels(&mut self) {
+        if self.db.is_none() {
+            return;
+        }
+        let Some(rows) = self.sql("SELECT lower(player), level FROM ds_levels") else { return };
+        self.levels = rows
+            .into_iter()
+            .filter_map(|r| Some((r.first()?.clone(), r.get(1)?.parse().ok()?)))
+            .collect();
+    }
+
+    /// Last known Direct Strike level of a player (from a replay), any letter case.
+    pub fn ds_level(&self, name: &str) -> Option<u32> {
+        self.levels.get(&name.to_lowercase()).copied()
+    }
 
     /// Reloads how many recorded matches each guest played with you.
     pub fn refresh_together(&mut self) {
@@ -407,6 +450,9 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert!(h.players[0].own);
     h.refresh_together();
     assert_eq!(h.together("GUEST#42").map(|(n, _)| n), Some(1));
+    h.record_levels(&[("Guest#42".into(), 30, 110_300)]);
+    h.record_levels(&[("guest#42".into(), 31, 120_000)]);
+    assert_eq!(h.ds_level("GUEST#42"), Some(31), "newest level wins, any case");
     assert!(h.together("Me#1").is_none(), "the host is not counted as a guest");
     assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
 }

@@ -366,6 +366,34 @@ impl App {
         )
     }
 
+    /// Direct Strike: every player's profile level from the save data in the replay,
+    /// saved to History so it can be shown for players W3Champions does not know.
+    fn record_ds_levels(&mut self, summary: &Summary) {
+        let direct_strike = self
+            .form
+            .profile
+            .map
+            .as_deref()
+            .is_some_and(ghost_reforged::config::is_direct_strike_map);
+        if !direct_strike || summary.saves.is_empty() {
+            return;
+        }
+        let levels: Vec<(String, u32, u64)> = summary
+            .saves
+            .iter()
+            .filter_map(|(name, save)| {
+                ghost_reforged::ds_level::read(save).map(|(level, xp)| (name.clone(), level, xp))
+            })
+            .collect();
+        if levels.is_empty() {
+            self.log("Replay · Direct Strike levels could not be read (the map's save format may have changed).");
+            return;
+        }
+        let list: Vec<String> = levels.iter().map(|(name, level, _)| format!("{name} {level}")).collect();
+        self.log(&format!("Replay · Direct Strike levels: {}", list.join(", ")));
+        self.history.record_levels(&levels);
+    }
+
     pub(super) fn replay_read(&mut self, result: Result<Summary, ReplayError>) {
         let history_match = self.history.replay_match.take();
         let since = self.replay_since.take();
@@ -398,6 +426,7 @@ impl App {
             }
         };
         self.replay_missing = false;
+        self.record_ds_levels(&summary);
         let window = self.early_window();
         let leavers = early(&summary, window);
         let mut line = format!("Replay · match {}", replay::clock(summary.length_ms));
@@ -545,6 +574,7 @@ mod tests {
                 leave("End#4", 28, 1),
             ],
             length_ms: (28 * 60 + 1) * 1000,
+            saves: Default::default(),
         }
     }
 
@@ -575,6 +605,7 @@ mod tests {
             // First#2 quits at 3:00 (match ends), Same#3 at the same moment, Then#4 after.
             leaves: vec![leave("First#2", 180), leave("Same#3", 181), leave("Then#4", 200)],
             length_ms: 600_000,
+            saves: Default::default(),
         };
         let window = Window::from_minutes(8, 0);
         let names = |rule, own| -> Vec<String> {
@@ -613,6 +644,7 @@ mod tests {
                 Leave { name: "S#2".into(), at_ms: 190_000 },
             ],
             length_ms: 190_000,
+            saves: Default::default(),
         };
         let window = Window::from_minutes(8, 2);
         let names: Vec<_> = early(&short, window).iter().map(|l| l.name.clone()).collect();

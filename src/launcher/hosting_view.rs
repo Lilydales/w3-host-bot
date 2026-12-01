@@ -1002,6 +1002,11 @@ fn stats_table_with<'a>(
             min_level,
             min_matches,
         );
+        let unknown = matches!(app.ds_stats.get(&name), Some(None)) || app.ds_failed.contains(&name);
+        let (detail, color) = match app.history.ds_level(&name).filter(|_| unknown) {
+            Some(level) => (format!("Lv {level} · from DS save"), p::MUTED),
+            None => (detail, color),
+        };
         let shown = if you { format!("{name} (you)") } else { name.clone() };
         let detail = match app.history.together(&name).filter(|_| !you) {
             Some((games, _)) => format!("{detail} · {games}× with you"),
@@ -1343,6 +1348,11 @@ fn level_badge<'a>(app: &App, name: &str) -> Element<'a, Message> {
     let (min_level, min_matches) = filter_minimums(app);
     let (level, matches, status, color) =
         player_row(name, app.ds_stats.get(name).copied(), min_level, min_matches);
+    // Not on W3Champions (or the lookup failed): the level from their last replay save.
+    let unknown = matches!(app.ds_stats.get(name), Some(None)) || app.ds_failed.contains(name);
+    if unknown && let Some(saved) = app.history.ds_level(name) {
+        return text(format!("Lv {saved} · DS save")).size(13).color(p::MUTED).into();
+    }
     let label = match status {
         "Checking…" if app.ds_failed.contains(name) => "Lookup failed".to_string(),
         "Checking…" => "Lv …".to_string(),

@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod diagnostics;
 pub mod discovery;
+pub mod ds_level;
 pub mod ds_report;
 pub mod end_panel;
 pub mod game_control;

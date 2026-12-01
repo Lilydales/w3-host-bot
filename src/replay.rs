@@ -40,6 +40,8 @@ pub struct Summary {
     pub leaves: Vec<Leave>,
     /// Match length in milliseconds (the last time recorded in the replay).
     pub length_ms: u64,
+    /// Each player's map save data (Direct Strike `LoadData` sync chunks, joined), by name.
+    pub saves: BTreeMap<String, String>,
 }
 
 impl Summary {
@@ -158,6 +160,36 @@ impl Cursor<'_> {
     }
 }
 
+/// Collects `BlzSendSyncData("LoadData", …)` payloads from one time slot. The slot holds
+/// command blocks: player id, u16 length, actions. Only the prefix and its text are
+/// read; the rest of the actions is skipped.
+fn collect_saves(block: &[u8], names: &BTreeMap<u8, String>, saves: &mut BTreeMap<String, String>) {
+    const KEY: &[u8] = b"LoadData\0";
+    let mut at = 0;
+    while at + 3 <= block.len() {
+        let id = block[at];
+        let Some(size) = u16_at(block, at + 1) else { break };
+        let end = at + 3 + size as usize;
+        let Some(actions) = block.get(at + 3..end) else { break };
+        if let Some(name) = names.get(&id) {
+            let mut from = 0;
+            while let Some(found) = memchr::memmem::find(&actions[from..], KEY) {
+                let start = from + found + KEY.len();
+                let stop = actions[start..]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map_or(actions.len(), |p| start + p);
+                saves
+                    .entry(name.clone())
+                    .or_default()
+                    .push_str(&String::from_utf8_lossy(&actions[start..stop]));
+                from = stop;
+            }
+        }
+        at = end;
+    }
+}
+
 fn parse_data(data: &[u8]) -> Result<Summary, String> {
     let broken = || "The replay header could not be read.".to_string();
     let mut c = Cursor { bytes: data, at: 4 };
@@ -226,6 +258,9 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
             0x1E | 0x1F => match (u16_at(data, c.at + 1), u16_at(data, c.at + 3)) {
                 (Some(length), Some(elapsed)) => {
                     time += u64::from(elapsed);
+                    if let Some(block) = data.get(c.at + 5..c.at + 3 + length as usize) {
+                        collect_saves(block, &names, &mut summary.saves);
+                    }
                     c.skip(3 + length as usize)
                 }
                 _ => None,
@@ -250,6 +285,25 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_data_is_collected_per_player_and_header_syncs_are_ignored() {
+        let names = BTreeMap::from([(2u8, "A#1".to_string()), (3u8, "B#2".to_string())]);
+        let mut block = Vec::new();
+        let command = |id: u8, actions: &[u8]| {
+            let mut out = vec![id];
+            out.extend((actions.len() as u16).to_le_bytes());
+            out.extend(actions);
+            out
+        };
+        block.extend(command(2, b"\x77LoadDataHeader\0\0\x77LoadData\0abc\0"));
+        block.extend(command(3, b"\x77LoadData\0xyz\0"));
+        block.extend(command(2, b"\x77LoadData\0def\0"));
+        let mut saves = BTreeMap::new();
+        collect_saves(&block, &names, &mut saves);
+        assert_eq!(saves.get("A#1").map(String::as_str), Some("abcdef"));
+        assert_eq!(saves.get("B#2").map(String::as_str), Some("xyz"));
+    }
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
 

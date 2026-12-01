@@ -28,3 +28,9 @@ CREATE TABLE IF NOT EXISTS daily_usage (
     hosting_seconds INTEGER NOT NULL,
     playing_seconds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ds_levels (
+    player TEXT PRIMARY KEY COLLATE NOCASE,
+    level INTEGER NOT NULL,
+    xp INTEGER NOT NULL,
+    seen TEXT NOT NULL
+);
