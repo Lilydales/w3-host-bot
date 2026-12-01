@@ -34,3 +34,11 @@ CREATE TABLE IF NOT EXISTS ds_levels (
     xp INTEGER NOT NULL,
     seen TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS replay_files (
+    file TEXT PRIMARY KEY,
+    match_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS replay_notes (
+    match_id INTEGER PRIMARY KEY,
+    note TEXT NOT NULL
+);

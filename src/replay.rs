@@ -42,6 +42,42 @@ pub struct Summary {
     pub length_ms: u64,
     /// Each player's map save data (Direct Strike `LoadData` sync chunks, joined), by name.
     pub saves: BTreeMap<String, String>,
+    /// The map the match was played on (from the encoded settings), "" if unknown.
+    pub map: String,
+}
+
+impl Summary {
+    /// `Some(true/false)` when the map is known; else whether Direct Strike save data
+    /// is present (`Some(true)`), or `None` when it cannot be told.
+    pub fn is_direct_strike(&self) -> Option<bool> {
+        if !self.map.is_empty() {
+            return Some(crate::config::is_direct_strike_map(std::path::Path::new(
+                self.map.rsplit(['\\', '/']).next().unwrap_or(&self.map),
+            )));
+        }
+        (!self.saves.is_empty()).then_some(true)
+    }
+}
+
+/// Decodes the replay's "encoded string" (each 8-byte block: a mask byte, then 7 bytes
+/// that are one higher when their mask bit is clear) and returns the map path in it.
+fn map_from_settings(encoded: &[u8]) -> String {
+    let mut plain = Vec::with_capacity(encoded.len());
+    for block in encoded.chunks(8) {
+        let mask = block[0];
+        for (i, &byte) in block[1..].iter().enumerate() {
+            plain.push(if mask & (1 << (i + 1)) == 0 { byte.wrapping_sub(1) } else { byte });
+        }
+    }
+    plain
+        .split(|&b| b == 0)
+        .map(|piece| String::from_utf8_lossy(piece).into_owned())
+        .find(|piece| {
+            let lower = piece.to_ascii_lowercase();
+            lower.ends_with(".w3x") || lower.ends_with(".w3m")
+        })
+        .map(|piece| piece.trim_start_matches(|c: char| !c.is_ascii_graphic()).to_owned())
+        .unwrap_or_default()
 }
 
 impl Summary {
@@ -198,7 +234,9 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
     names.insert(id, name);
     c.text().ok_or_else(broken)?; // game name
     c.text().ok_or_else(broken)?; // empty
+    let settings_start = c.at;
     c.text().ok_or_else(broken)?; // encoded settings
+    let settings = &data[settings_start..c.at.saturating_sub(1)];
     c.skip(12).ok_or_else(broken)?;
     while c.peek() == Some(0x16) {
         let (id, name) = c.player().ok_or_else(broken)?;
@@ -236,6 +274,7 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
     c.at = table_end;
     let mut summary = Summary {
         players: playing,
+        map: map_from_settings(settings),
         ..Summary::default()
     };
     let mut time = 0u64;
@@ -285,6 +324,25 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_map_path_is_read_from_the_encoded_settings() {
+        // Encode like Warcraft III: bytes are stored +1 unless their mask bit is set.
+        let mut plain = vec![2u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        plain.extend(b"Maps\\Download\\5335_Direct Strike 6.5.13f.w3x\0Host\0");
+        let mut encoded = Vec::new();
+        for chunk in plain.chunks(7) {
+            encoded.push(1u8);
+            encoded.extend(chunk.iter().map(|b| b + 1));
+        }
+        let map = map_from_settings(&encoded);
+        assert!(map.ends_with("5335_Direct Strike 6.5.13f.w3x"), "{map}");
+        let summary = Summary { map, ..Summary::default() };
+        assert_eq!(summary.is_direct_strike(), Some(true));
+        let other = Summary { map: "Maps\\Legion TD.w3x".into(), ..Summary::default() };
+        assert_eq!(other.is_direct_strike(), Some(false));
+        assert_eq!(Summary::default().is_direct_strike(), None);
+    }
 
     #[test]
     fn save_data_is_collected_per_player_and_header_syncs_are_ignored() {

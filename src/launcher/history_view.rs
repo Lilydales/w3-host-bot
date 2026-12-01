@@ -170,10 +170,12 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
         let length = game.duration.map(duration).unwrap_or_else(|| "–".into());
         let selected = h.selected == Some(game.id);
         let detail = format!("{} · {} · {} · {}", game.started.get(..16).unwrap_or(game.started.as_str()), length, game.state, game.map);
+        let replay_failed = game.replay.starts_with("Replay not read");
         let line = iced::widget::button(
             column![
                 text(title).size(15).color(if selected { p::GOLD } else { p::TEXT }),
                 muted(detail).size(12),
+                text(game.replay.clone()).size(12).color(if replay_failed { p::ERROR } else { p::MUTED }),
             ].spacing(1).width(Fill),
         )
         .padding([5, 8])

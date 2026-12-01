@@ -1194,6 +1194,26 @@ fn current_game(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     ]
     .spacing(10);
+    if let Some((status, error)) = &app.replay_status {
+        let mut line = row![
+            text(status.clone())
+                .size(13)
+                .color(if *error { p::ERROR } else { p::MUTED })
+                .width(Fill)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let idle = app.replay_job.is_none() && app.replay_last.is_some();
+        if idle && (*error || game.replay.is_none()) && !app.replay_wrong_map {
+            line = line.push(action("Read again", Message::ReadReplayAgain, true));
+        }
+        if idle && *error {
+            line = line
+                .push(action("Choose replay…", Message::PickReplayFile, true))
+                .push(action("Ignore", Message::IgnoreReplay, true));
+        }
+        section = section.push(line);
+    }
     if let Some(summary) = &game.replay {
         section = section.push(replay_leavers(app, game, summary));
     } else if let Some(seconds) = game.ended_early {

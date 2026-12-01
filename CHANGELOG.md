@@ -7,6 +7,18 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.46.2 - 2026-12-02
+
+### Added
+- The replay's map is read from its encoded settings. When hosting Direct Strike and the replay found is from another map, nothing is banned or recorded: the Last game card says "The replay found is from another map (…), not Direct Strike" with **Choose replay…** (pick the Direct Strike `.w3g` yourself) and **Ignore** (no replay for that match; History notes "Replay ignored"). Both buttons also appear for any other "Replay not read" failure. A picked file that was already read for another match is refused. Tests: map from encoded settings, wrong map asks and ignore works.
+
+## 0.46.1 - 2026-12-02
+
+### Added
+- Replay status on the Last game card: "Reading the replay…", "Replay read · 28:01 · 1 early leaver · 1 auto-banned · 6 DS levels", "Replay not read yet: … Trying again when the next lobby opens", or in red "Replay not read: <reason>" with a Read again button.
+- Each replay is read for one match only: the file is identified by path, save time and size, remembered in History (`replay_files`), and skipped for any other match, also after a restart. A newer `LastReplay.w3g` (overwritten by the next match) counts as a new replay. "Read again" on the same match still works. If only an already-used replay is found, the reason says so.
+- History shows each match's replay result under the match ("Replay read · …" or, in red, "Replay not read: …"; `replay_notes`).
+
 ## 0.46.0 - 2026-12-02
 
 ### Added

@@ -313,6 +313,8 @@ impl App {
                 // A new match: a pending retry for the previous one is dropped.
                 self.replay_retry = None;
                 self.replay_retried = false;
+                self.replay_status = None;
+                self.replay_wrong_map = false;
                 self.replay_missing = false;
                 // Keep the levels of the players who are now in the game.
                 let own = self.own_name.clone();

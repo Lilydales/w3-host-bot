@@ -72,6 +72,8 @@ pub(super) struct Game {
     pub started: String,
     pub duration: Option<u64>,
     pub state: String,
+    /// "Replay read · …" or "Replay not read: …" ("" before 0.46.1 or still waiting).
+    pub replay: String,
 }
 pub(super) struct Player {
     pub name: String,
@@ -187,6 +189,36 @@ impl History {
 
     pub fn active_match(&self) -> Option<i64> { self.active }
 
+    /// Replays already read, except the one read for `except` (so "Read again" on the
+    /// same match still works).
+    pub fn read_replays(&mut self, except: Option<i64>) -> std::collections::HashSet<String> {
+        if self.db.is_none() {
+            return Default::default();
+        }
+        let filter = except.map_or_else(String::new, |id| format!(" WHERE match_id IS NOT {id}"));
+        self.sql(&format!("SELECT file FROM replay_files{filter}"))
+            .map(|rows| rows.into_iter().filter_map(|r| r.into_iter().next()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Records the outcome of reading a match's replay, and which file was used.
+    pub fn note_replay(&mut self, match_id: Option<i64>, file: Option<&str>, note: &str) {
+        if self.db.is_none() {
+            return;
+        }
+        let id = match_id.map_or_else(|| "NULL".to_owned(), |id| id.to_string());
+        let mut sql = String::new();
+        if let Some(file) = file {
+            let _ = write!(sql, "INSERT OR REPLACE INTO replay_files VALUES ({},{id});", literal(file));
+        }
+        if let Some(match_id) = match_id {
+            let _ = write!(sql, "INSERT OR REPLACE INTO replay_notes VALUES ({match_id},{});", literal(note));
+        }
+        if !sql.is_empty() {
+            self.sql(&sql);
+        }
+    }
+
     /// Saves Direct Strike levels read from a replay (newest wins).
     pub fn record_levels(&mut self, levels: &[(String, u32, u64)]) {
         if self.db.is_none() || levels.is_empty() {
@@ -277,14 +309,15 @@ impl History {
         let offset = u64::from(self.page) * 20;
         let Some(rows) = self.sql(&format!("SELECT id,room,map,started,duration,state, \
             (SELECT count(*) FROM matches earlier WHERE earlier.id <= m.id \
-                AND substr(earlier.started,1,10)=substr(m.started,1,10)) FROM matches m \
+                AND substr(earlier.started,1,10)=substr(m.started,1,10)), \
+            coalesce((SELECT note FROM replay_notes n WHERE n.match_id=m.id),'') FROM matches m \
             WHERE {needle}='' OR instr(lower(room),lower({needle}))>0 OR EXISTS (SELECT 1 FROM roster r \
             WHERE r.match_id=m.id AND instr(lower(r.player),lower({needle}))>0) ORDER BY id DESC LIMIT 21 OFFSET {offset}"))
         else { return; };
         self.more = rows.len() > 20;
         self.games = rows.into_iter().take(20).filter_map(|r| Some(Game { id: r[0].parse().ok()?, room: r[1].clone(),
             map: r[2].clone(), started: r[3].clone(), duration: r[4].parse().ok(), state: r[5].clone(),
-            daily_number: r[6].parse().unwrap_or_default() })).collect();
+            daily_number: r[6].parse().unwrap_or_default(), replay: r.get(7).cloned().unwrap_or_default() })).collect();
     }
 
     pub fn refresh_players(&mut self, bans: &BanList) {
@@ -450,6 +483,11 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert!(h.players[0].own);
     h.refresh_together();
     assert_eq!(h.together("GUEST#42").map(|(n, _)| n), Some(1));
+    h.note_replay(Some(id), Some("C:/R/LastReplay.w3g|100|5"), "Replay read · 3:12");
+    assert!(h.read_replays(None).contains("C:/R/LastReplay.w3g|100|5"));
+    assert!(h.read_replays(Some(id)).is_empty(), "the same match may read it again");
+    h.refresh_games();
+    assert!(h.games.iter().any(|g| g.replay == "Replay read · 3:12"));
     h.record_levels(&[("Guest#42".into(), 30, 110_300)]);
     h.record_levels(&[("guest#42".into(), 31, 120_000)]);
     assert_eq!(h.ds_level("GUEST#42"), Some(31), "newest level wins, any case");

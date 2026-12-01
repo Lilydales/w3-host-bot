@@ -197,10 +197,28 @@ pub fn to_ban(
         .collect()
 }
 
-/// Waits for this match's replay, then reads it. Runs on its own thread.
-fn wait_and_read(folder: Option<PathBuf>, since: Option<SystemTime>) -> Result<Summary, ReplayError> {
+/// Identity of one written replay: path, save time and size. When Warcraft III
+/// overwrites `LastReplay.w3g` for the next match, the time and size change.
+pub(super) fn file_key(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{}|{modified}|{}", path.display(), meta.len()))
+}
+
+/// Waits for this match's replay, then reads it. Runs on its own thread. Replays in
+/// `skip` were already read for another match and are never used again.
+fn wait_and_read(
+    folder: Option<PathBuf>,
+    since: Option<SystemTime>,
+    skip: std::collections::HashSet<String>,
+) -> Result<(Summary, String), ReplayError> {
     thread::sleep(Duration::from_secs(2));
+    let used = |path: &Path| file_key(path).is_some_and(|key| skip.contains(&key));
+    let mut already = None;
     let fresh = |path: &Path| {
+        if used(path) {
+            return false;
+        }
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         match (modified, since) {
             (Some(modified), Some(since)) => modified >= since,
@@ -237,19 +255,27 @@ fn wait_and_read(folder: Option<PathBuf>, since: Option<SystemTime>) -> Result<S
             && fresh(path)
         {
             // The game may still be writing; a second read covers a half-written file.
-            return replay::read(path)
+            let summary = replay::read(path)
                 .or_else(|_| {
                     thread::sleep(Duration::from_secs(2));
                     replay::read(path)
                 })
-                .map_err(ReplayError::Unreadable);
+                .map_err(ReplayError::Unreadable)?;
+            return Ok((summary, file_key(path).unwrap_or_default()));
+        }
+        if let Some(path) = path.as_deref().filter(|p| used(p)) {
+            already = Some(path.to_path_buf());
         }
         seen = path.or(seen);
         thread::sleep(Duration::from_secs(1));
     }
-    Err(ReplayError::Missing(match seen {
-        Some(path) => format!("{} was not updated by this match.", path.display()),
-        None => format!(
+    Err(ReplayError::Missing(match (already, seen) {
+        (Some(path), _) => format!(
+            "{} was already read for an earlier match and no newer replay was written.",
+            path.display()
+        ),
+        (None, Some(path)) => format!("{} was not updated by this match.", path.display()),
+        (None, None) => format!(
             "No replay was found under {} (looked for {FILE_NAME} and any .w3g in Replay/Replays).",
             root.map(|r| r.display().to_string())
                 .unwrap_or_else(|| "Documents\\Warcraft III".into())
@@ -260,6 +286,42 @@ fn wait_and_read(folder: Option<PathBuf>, since: Option<SystemTime>) -> Result<S
 #[cfg(windows)]
 unsafe extern "C" {
     fn ghost_pick_folder(start: *const u16, output: *mut u16, capacity: u32) -> i32;
+    fn ghost_pick_replay(start: *const u16, output: *mut u16, capacity: u32) -> i32;
+}
+
+#[cfg(windows)]
+fn native_pick_replay(start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let start: Vec<u16> = start
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut output = vec![0u16; 32768];
+    match unsafe { ghost_pick_replay(start.as_ptr(), output.as_mut_ptr(), output.len() as u32) } {
+        0 => {
+            let length = output.iter().position(|unit| *unit == 0).unwrap_or(0);
+            Ok(Some(PathBuf::from(String::from_utf16_lossy(&output[..length]))))
+        }
+        1 => Ok(None),
+        code => Err(format!("The file picker could not open ({code:#x}).")),
+    }
+}
+
+#[cfg(not(windows))]
+fn native_pick_replay(_: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    Err("Choosing a file requires Windows.".into())
+}
+
+pub async fn pick_replay(start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    thread::Builder::new()
+        .name("ghost-replay-file-picker".into())
+        .spawn(move || {
+            let _ = sender.send(native_pick_replay(start));
+        })
+        .map_err(|_| "The file picker could not open.")?;
+    receiver.await.map_err(|_| "The file picker stopped.")?
 }
 
 #[cfg(windows)]
@@ -319,16 +381,84 @@ impl App {
     fn start_replay_read(&mut self, since: Option<SystemTime>, history_match: Option<i64>) {
         let (sender, receiver) = mpsc::channel();
         let folder = self.replay_folder.clone();
+        let skip = self.history.read_replays(history_match);
         if thread::Builder::new()
             .name("ghost-replay".into())
             .spawn(move || {
-                let _ = sender.send(wait_and_read(folder, since));
+                let _ = sender.send(wait_and_read(folder, since, skip));
             })
             .is_ok()
         {
             self.history.replay_match = history_match;
             self.replay_since = since;
+            self.replay_last = Some((since, history_match));
+            self.replay_status = Some(("Reading the replay…".into(), false));
             self.replay_job = Some(receiver);
+        }
+    }
+
+    /// Reads a replay file the user picked for the last match.
+    fn read_picked_replay(&mut self, path: PathBuf) {
+        if self.replay_job.is_some() {
+            return;
+        }
+        let Some((since, history_match)) = self.replay_last else { return };
+        if let Some(key) = file_key(&path)
+            && self.history.read_replays(history_match).contains(&key)
+        {
+            self.replay_status = Some(("That replay was already read for another match.".into(), true));
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let file = path.clone();
+        if thread::Builder::new()
+            .name("ghost-replay".into())
+            .spawn(move || {
+                let result = replay::read(&file)
+                    .map(|summary| (summary, file_key(&file).unwrap_or_default()))
+                    .map_err(ReplayError::Unreadable);
+                let _ = sender.send(result);
+            })
+            .is_ok()
+        {
+            self.replay_retried = true;
+            self.replay_retry = None;
+            self.replay_wrong_map = false;
+            self.history.replay_match = history_match;
+            self.replay_since = since;
+            self.replay_status = Some(("Reading the replay…".into(), false));
+            self.replay_job = Some(receiver);
+            self.log(&format!("Replay · reading {}", path.display()));
+        }
+    }
+
+    /// Ignore: no replay for the last match (nothing is banned or recorded from it).
+    fn ignore_replay(&mut self) {
+        if self.replay_job.is_some() {
+            return;
+        }
+        let history_match = self.replay_last.and_then(|(_, id)| id);
+        self.replay_retry = None;
+        self.replay_retried = true;
+        self.replay_missing = false;
+        self.replay_wrong_map = false;
+        self.replay_status = Some(("Replay ignored for this match.".into(), false));
+        self.history.note_replay(history_match, None, "Replay ignored");
+        self.log("Replay · ignored for the last match");
+        self.history_changed();
+    }
+
+    /// "Read again" on the Last game card: one more attempt for the last match.
+    fn read_replay_again(&mut self) {
+        if self.replay_job.is_some() {
+            return;
+        }
+        if let Some((since, history_match)) = self.replay_last {
+            // A manual retry is final: a failure is shown, not retried again.
+            self.replay_retried = true;
+            self.replay_retry = None;
+            self.log("Replay · reading the last match's replay again");
+            self.start_replay_read(since, history_match);
         }
     }
 
@@ -356,7 +486,7 @@ impl App {
             )),
         };
         self.replay_job = None;
-        self.replay_read(result);
+        self.replay_read_file(result);
     }
 
     pub(super) fn early_window(&self) -> Window {
@@ -366,9 +496,17 @@ impl App {
         )
     }
 
+    fn hosting_direct_strike(&self) -> bool {
+        self.form
+            .profile
+            .map
+            .as_deref()
+            .is_some_and(ghost_reforged::config::is_direct_strike_map)
+    }
+
     /// Direct Strike: every player's profile level from the save data in the replay,
     /// saved to History so it can be shown for players W3Champions does not know.
-    fn record_ds_levels(&mut self, summary: &Summary) {
+    fn record_ds_levels(&mut self, summary: &Summary) -> usize {
         let direct_strike = self
             .form
             .profile
@@ -376,7 +514,7 @@ impl App {
             .as_deref()
             .is_some_and(ghost_reforged::config::is_direct_strike_map);
         if !direct_strike || summary.saves.is_empty() {
-            return;
+            return 0;
         }
         let levels: Vec<(String, u32, u64)> = summary
             .saves
@@ -387,46 +525,69 @@ impl App {
             .collect();
         if levels.is_empty() {
             self.log("Replay · Direct Strike levels could not be read (the map's save format may have changed).");
-            return;
+            return 0;
         }
         let list: Vec<String> = levels.iter().map(|(name, level, _)| format!("{name} {level}")).collect();
         self.log(&format!("Replay · Direct Strike levels: {}", list.join(", ")));
         self.history.record_levels(&levels);
+        levels.len()
     }
 
     pub(super) fn replay_read(&mut self, result: Result<Summary, ReplayError>) {
+        self.replay_read_file(result.map(|summary| (summary, String::new())));
+    }
+
+    /// Handles a finished read. `file` identifies the replay that was read.
+    pub(super) fn replay_read_file(&mut self, result: Result<(Summary, String), ReplayError>) {
         let history_match = self.history.replay_match.take();
         let since = self.replay_since.take();
         // One retry per match, when the next lobby is created.
         let first_try = !self.replay_retried;
-        let summary = match result {
-            Ok(summary) => summary,
-            Err(ReplayError::Missing(reason)) => {
-                if first_try {
-                    self.replay_retried = true;
-                    self.replay_retry = Some((since, history_match));
-                    self.log(&format!("Replay · {reason} Trying again when the next lobby is created."));
-                } else {
-                    self.replay_missing = true;
-                    self.log(&format!(
-                        "Replay · {reason} Choose the Replay folder to detect early leavers."
-                    ));
-                }
+        let (summary, file) = match result {
+            // Hosting Direct Strike but the replay is from another map: ask, never guess.
+            Ok((summary, _)) if self.hosting_direct_strike() && summary.is_direct_strike() == Some(false) => {
+                let map = Path::new(&summary.map)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| summary.map.clone());
+                self.replay_retry = None;
+                self.replay_retried = true;
+                self.replay_wrong_map = true;
+                self.replay_status = Some((
+                    format!("The replay found is from another map ({map}), not Direct Strike. Choose the Direct Strike replay, or Ignore."),
+                    true,
+                ));
+                self.history.note_replay(history_match, None, &format!("Replay not read: the replay found was {map}"));
+                self.log(&format!("Replay · the replay found is {map}, not Direct Strike; waiting for you to choose or ignore"));
+                self.history_changed();
                 return;
             }
-            Err(ReplayError::Unreadable(reason)) => {
+            Ok(read) => read,
+            Err(error) => {
+                let (reason, missing) = match error {
+                    ReplayError::Missing(reason) => (reason, true),
+                    ReplayError::Unreadable(reason) => (format!("the file could not be read ({reason})"), false),
+                };
                 if first_try {
                     self.replay_retried = true;
                     self.replay_retry = Some((since, history_match));
+                    self.replay_status = Some((
+                        format!("Replay not read yet: {reason} Trying again when the next lobby opens."),
+                        false,
+                    ));
                     self.log(&format!("Replay · {reason} Trying again when the next lobby is created."));
                 } else {
+                    self.replay_missing = missing;
+                    self.replay_status = Some((format!("Replay not read: {reason}"), true));
+                    self.history.note_replay(history_match, None, &format!("Replay not read: {reason}"));
                     self.log(&format!("Replay · {reason}"));
                 }
+                self.history_changed();
                 return;
             }
         };
         self.replay_missing = false;
-        self.record_ds_levels(&summary);
+        let levels = self.record_ds_levels(&summary);
         let window = self.early_window();
         let leavers = early(&summary, window);
         let mut line = format!("Replay · match {}", replay::clock(summary.length_ms));
@@ -490,9 +651,28 @@ impl App {
             game.ended_early = first
                 .filter(|at| *at < EARLY_END_SECONDS * 1000)
                 .map(|_| summary.length_ms / 1000);
-            game.auto_banned = banned;
-            game.replay = Some(summary);
+            game.auto_banned = banned.clone();
+            game.replay = Some(summary.clone());
         }
+        let mut status = format!("Replay read · {}", replay::clock(summary.length_ms));
+        status.push_str(&match leavers.len() {
+            0 => " · nobody left early".to_owned(),
+            1 => " · 1 early leaver".to_owned(),
+            n => format!(" · {n} early leavers"),
+        });
+        if !banned.is_empty() {
+            status.push_str(&format!(" · {} auto-banned", banned.len()));
+        }
+        if levels > 0 {
+            status.push_str(&format!(" · {levels} DS levels"));
+        }
+        let file_name = file.split('|').next().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned());
+        let note = match &file_name {
+            Some(name) => format!("{status} · {name}"),
+            None => status.clone(),
+        };
+        self.history.note_replay(history_match, (!file.is_empty()).then_some(file.as_str()), &note);
+        self.replay_status = Some((status, false));
         self.history_changed();
     }
 
@@ -526,6 +706,30 @@ impl App {
                     Ok(None) => {}
                     Err(error) => self.notify(Err(error.clone()), ""),
                 }
+                Some(iced::Task::none())
+            }
+            Message::ReadReplayAgain => {
+                self.read_replay_again();
+                Some(iced::Task::none())
+            }
+            Message::PickReplayFile => {
+                let start = self
+                    .replay_folder
+                    .clone()
+                    .or_else(|| auto_find().and_then(|p| p.parent().map(Path::to_path_buf)))
+                    .or_else(|| super::maps::documents_directory().map(|d| d.join("Warcraft III")));
+                Some(iced::Task::perform(pick_replay(start), Message::ReplayFilePicked))
+            }
+            Message::ReplayFilePicked(result) => {
+                match result {
+                    Ok(Some(path)) => self.read_picked_replay(path.clone()),
+                    Ok(None) => {}
+                    Err(error) => self.notify(Err(error.clone()), ""),
+                }
+                Some(iced::Task::none())
+            }
+            Message::IgnoreReplay => {
+                self.ignore_replay();
                 Some(iced::Task::none())
             }
             Message::AutoReplayFolder => {
@@ -575,6 +779,7 @@ mod tests {
             ],
             length_ms: (28 * 60 + 1) * 1000,
             saves: Default::default(),
+            map: String::new(),
         }
     }
 
@@ -606,6 +811,7 @@ mod tests {
             leaves: vec![leave("First#2", 180), leave("Same#3", 181), leave("Then#4", 200)],
             length_ms: 600_000,
             saves: Default::default(),
+            map: String::new(),
         };
         let window = Window::from_minutes(8, 0);
         let names = |rule, own| -> Vec<String> {
@@ -645,6 +851,7 @@ mod tests {
             ],
             length_ms: 190_000,
             saves: Default::default(),
+            map: String::new(),
         };
         let window = Window::from_minutes(8, 2);
         let names: Vec<_> = early(&short, window).iter().map(|l| l.name.clone()).collect();
@@ -652,6 +859,40 @@ mod tests {
         // Defaults: 8 min limit, 2 min buffer.
         let profile = super::super::profile::Profile::default();
         assert_eq!((profile.early_leave_minutes, profile.end_buffer_minutes), (8, 2));
+    }
+
+    #[test]
+    fn a_replay_from_another_map_asks_instead_of_banning() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::new(directory.path(), None);
+        app.ban_file = directory.path().join("bans-wrong.json");
+        app.form.profile.map = Some(PathBuf::from(r"C:\Maps\5335_Direct Strike 6.5.13f.w3x"));
+        app.last_game = Some(super::super::ban_list::LastGame {
+            lobby: "DS #1".into(),
+            players: vec!["Early#2".into()],
+            ..Default::default()
+        });
+        let other = Summary { map: "Maps\\Legion TD.w3x".into(), ..summary() };
+        app.replay_read(Ok(other));
+        assert!(app.replay_wrong_map);
+        assert!(app.replay_status.as_ref().is_some_and(|(text, error)| *error && text.contains("Legion TD.w3x")));
+        assert!(!ghost_reforged::bans::BanList::open(Some(&app.ban_file)).is_banned("Early#2"), "nothing banned");
+        app.replay_last = Some((None, None));
+        let _ = app.update(Message::IgnoreReplay);
+        assert!(!app.replay_wrong_map);
+        assert!(app.replay_status.as_ref().is_some_and(|(text, error)| !*error && text.contains("ignored")));
+    }
+
+    #[test]
+    fn a_replay_file_is_identified_by_path_time_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, b"first").unwrap();
+        let first = file_key(&path).unwrap();
+        assert_eq!(file_key(&path).unwrap(), first, "same file, same key");
+        std::fs::write(&path, b"overwritten by the next match").unwrap();
+        assert_ne!(file_key(&path).unwrap(), first, "an overwritten replay is a new one");
+        assert!(file_key(&dir.path().join("missing.w3g")).is_none());
     }
 
     #[test]
@@ -675,8 +916,10 @@ mod tests {
         app.replay_read(Err(ReplayError::Missing("LastReplay.w3g was not found.".into())));
         assert!(app.replay_missing);
         assert!(app.replay_retry.is_none());
+        assert!(app.replay_status.as_ref().is_some_and(|(text, error)| *error && text.contains("not found")));
         app.replay_read(Ok(summary()));
         assert!(!app.replay_missing);
+        assert!(app.replay_status.as_ref().is_some_and(|(text, error)| !*error && text.starts_with("Replay read")));
         let game = app.last_game.as_ref().unwrap();
         assert_eq!(game.auto_banned, ["Early#2"]);
         assert!(game.ended_early.is_some(), "a leave before 7 minutes ended the match");

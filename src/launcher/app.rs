@@ -124,6 +124,12 @@ pub enum Message {
     ReplayFolderPicked(Result<Option<PathBuf>, String>),
     /// Forget the chosen replay folder and find it automatically.
     AutoReplayFolder,
+    /// Last game card: read the last match's replay once more.
+    ReadReplayAgain,
+    /// Choose the replay file for the last match / chosen / ignore that match's replay.
+    PickReplayFile,
+    ReplayFilePicked(Result<Option<PathBuf>, String>),
+    IgnoreReplay,
     EarlyLeaveRule(super::profile::EarlyLeaveRule),
     EarlyLeaveMinutes(u32),
     EndBufferMinutes(u32),
@@ -344,8 +350,14 @@ pub struct App {
     /// The current match's replay has already been retried once.
     pub(super) replay_retried: bool,
     pub(super) replay_job: Option<
-        std::sync::mpsc::Receiver<Result<ghost_reforged::replay::Summary, super::replays::ReplayError>>,
+        std::sync::mpsc::Receiver<Result<(ghost_reforged::replay::Summary, String), super::replays::ReplayError>>,
     >,
+    /// Replay status for the Last game card: (text, is an error).
+    pub(super) replay_status: Option<(String, bool)>,
+    /// The last match whose replay was read or tried, for "Read again".
+    pub(super) replay_last: Option<(Option<std::time::SystemTime>, Option<i64>)>,
+    /// The replay found was another map; the user chooses a file or ignores it.
+    pub(super) replay_wrong_map: bool,
     pub hosting_status: String,
     pub(super) closing: Option<iced::window::Id>,
     probing: bool,
@@ -451,6 +463,9 @@ impl App {
             replay_folder: super::replays::load_folder(directory),
             replay_missing: false,
             replay_job: None,
+            replay_status: None,
+            replay_last: None,
+            replay_wrong_map: false,
             replay_since: None,
             replay_retry: None,
             replay_retried: false,
