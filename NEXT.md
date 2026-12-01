@@ -47,6 +47,11 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 - With the exact rules and permission to modify the map confirmed, patch only `war3map.j` in a separately named copy. Check the original file hash and expected script anchors before editing. Reject a version we do not recognise, validate the revised JASS, and test the copy in a private lobby before selecting it for hosting. Never overwrite the original or publish the modified map automatically.
 - Inputs needed: trusted map release source, example `.w3x`, and the exact W3C-style gameplay changes to apply. Keep lobby-only rules in the bot where possible.
 
+## Direct Strike W3C-mode patch
+
+- Done by hand for 6.5.13f; details, exact code and a reference patcher in `tools/ds-w3c-patch/` (no need to re-share the map). Next: port the patcher to Rust as a separate `ds-w3c-patch` binary in this repo, and offer "Make W3C copy" from the map-update popup. It must refuse when the expected code blocks are not found.
+- Map download: directstrike.net/download points to the Hive Workshop page for the latest version; the W3Champions launcher downloads it automatically for W3C players. A direct, stable download URL is not confirmed yet.
+
 ## Bans
 
 - `bans.json` is the only lasting ban; Options → Ban list can search and unban. Warcraft III's native lobby ban (`BanPlayerFromGameLobby`) reportedly lasts only for that lobby session (player report, not verified by us), so removing a player from `bans.json` lets them join the next lobby. Bans deliberately stay in JSON rather than SQLite: the hosting worker re-reads the file every second and it stays hand-editable.

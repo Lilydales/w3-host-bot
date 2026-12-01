@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.42.1 - 2026-12-01
+
+### Documentation
+- `tools/ds-w3c-patch/`: notes and a reference Python patcher for making a W3C-mode copy of Direct Strike (FLO check removed; optional "any-size" copy without the 6-player end). Verified on 6.5.13f. No bot changes.
+
 ## 0.42.0 - 2026-12-01
 
 ### Changed (Options, History, Activity, Profiles layout)
