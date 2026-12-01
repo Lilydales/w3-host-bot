@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.43.0 - 2026-12-01
+
+### Added
+- Direct Strike map download, the way the W3Champions launcher does it. With the W3C map folder chosen, each automatic check (start-up, Direct Strike hosting start, every 15 min) reads W3Champions' public map list (`website-backend.w3champions.com/api/ladder/active-modes`) and, when its Direct Strike file (e.g. `5335_Direct Strike 6.5.13f.w3x`) is not in the folder yet, downloads it from the public route the launcher uses (`update-service.w3champions.com/api/maps/download?mapPath=…`).
+- Safe by design: written to a temporary file in the same folder, checked (complete size, MPQ map header, 400 MB cap), then moved into place without ever replacing an existing file. Unsafe names are refused. The selected map is not changed. The update popup and Options say what was downloaded. Tests for the list parsing, name checks, map detection and "already present".
+
 ## 0.42.1 - 2026-12-01
 
 ### Documentation
