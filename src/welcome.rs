@@ -53,7 +53,7 @@ impl Welcome {
         {
             return Err(format!("Welcome message must have 1 to {MAX_MESSAGES} messages on one line each."));
         }
-        if let Some(index) = pieces.iter().position(|p| p.len() > self.max_chars) {
+        if let Some(index) = pieces.iter().position(|p| crate::colors::plain(p).len() > self.max_chars) {
             return Err(format!(
                 "Welcome message {} is longer than {} characters (colours count too). \
                  Start a new message on a later part, or shorten it.",
@@ -118,13 +118,14 @@ fn fill(piece: &str, player: &str, level: &str, matches: &str, max: usize) -> St
         .filter(|c| !c.is_control())
         .take(32)
         .collect();
-    let text = piece
+    // Warcraft III shows the bot's lobby messages in one colour, so colour codes would
+    // only use up characters. Old saved colours are dropped here.
+    let text = crate::colors::plain(piece)
         .replace("#{playername}", &name)
         .replace("#{level}", level)
         .replace("#{matches}", matches);
     // A slash at the beginning would invoke a native chat command.
     let text = if text.starts_with('/') { format!(" {text}") } else { text };
-    // Never split a character or a colour code.
     crate::colors::safe_cut(&text, max)
 }
 
@@ -271,7 +272,7 @@ mod tests {
             .filter_map(|now| queue.next(&roster, &settings, now))
             .map(|c| c.payload["content"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(sent, ["Hi One", "|cffFF0000Rules:|r no leaving", "Type !help"]);
+        assert_eq!(sent, ["Hi One", "Rules: no leaving", "Type !help"], "colours are not sent");
         assert!(!queue.has_pending(&roster));
     }
 

@@ -72,7 +72,7 @@ fn announcement(name: &str, result: Lookup) -> String {
 }
 
 fn chat_safe(text: &str, max: usize) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = crate::colors::plain(text).chars().filter(|c| !c.is_control()).collect();
     let max = if crate::welcome::MAX_CHARS_RANGE.contains(&max) { max } else { 240 };
     let clean = crate::colors::safe_cut(&clean, max);
     // A slash at the beginning would invoke a native chat command.

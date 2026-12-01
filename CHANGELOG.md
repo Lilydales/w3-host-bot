@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.45.2 - 2026-12-01
+
+### Removed
+- Chat colours. Tested in a live lobby: Warcraft III shows the bot's lobby messages in its one lobby colour and ignores colour codes, so they only used up characters. Welcome and chat are now sent as plain text (saved colours are dropped when sending and when the welcome is next edited). Removed the colour menus from the welcome editor and the chat colour menu next to Send. Parts, "New message starts here", counters and the length setting stay; the counters now count plain text only.
+
 ## 0.45.1 - 2026-12-01
 
 ### Fixed

@@ -1443,7 +1443,6 @@ fn chat_input(app: &App) -> Element<'_, Message> {
     }
     row![
         effects::skin(input, Frame::Input),
-        super::color_edit::chat_color_menu(app),
         action("Send", Message::ChatSend, open && !app.chat_input.trim().is_empty()),
     ]
     .spacing(8)

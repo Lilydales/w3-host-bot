@@ -1,17 +1,15 @@
-//! Coloured welcome message editor and lobby chat colour.
+//! Welcome message editor: parts, split into up to 3 chat messages.
 //!
-//! The welcome is still saved as one text with Warcraft III colour codes
-//! (`|cffRRGGBB…|r`); the editor shows it as parts, each with its own colour.
+//! Colours were removed in 0.45.2: Warcraft III shows the bot's lobby messages in one
+//! colour, so colour codes only used up characters. Old saved colours are dropped.
 use super::{
     app::{App, Message},
     effects,
     frame_art::Frame,
-    motion::Menu,
     palette as p,
-    select::select,
     widgets::{action, muted},
 };
-use ghost_reforged::colors::{self, ChatColor, PALETTE, Rgb, Segment};
+use ghost_reforged::colors::{self, PALETTE, Rgb};
 use iced::{
     Alignment, Color, Element, Fill,
     widget::{column, container, row, text, text_input},
@@ -90,11 +88,8 @@ fn groups(parts: &[Part]) -> Vec<&[Part]> {
 }
 
 fn encode_group(parts: &[Part]) -> String {
-    let segments: Vec<Segment> = parts
-        .iter()
-        .map(|p| Segment { color: p.color, text: p.text.clone() })
-        .collect();
-    colors::encode(&segments)
+    // Plain text only: the game ignores colours in the bot's lobby messages.
+    parts.iter().map(|p| p.text.as_str()).collect()
 }
 
 fn encode(parts: &[Part]) -> String {
@@ -207,6 +202,7 @@ impl App {
     }
 
     /// The host's colour in the current lobby, for "My player colour".
+    #[allow(dead_code)]
     fn own_rgb(&self) -> Option<Rgb> {
         let index = self.lobby.as_ref()?.slots.iter().find(|s| s.own)?.color?;
         super::hosting_view::PLAYER_RGB
@@ -214,23 +210,13 @@ impl App {
             .map(|&(r, g, b)| [r, g, b])
     }
 
-    /// The text to send for a chat line, coloured as chosen.
+    /// The text to send for a chat line: plain (the game ignores colours from the bot).
     pub(super) fn colored_chat(&self, value: &str) -> String {
-        let rgb = match self.form.profile.chat_color {
-            ChatColor::Default => None,
-            ChatColor::Mine => self.own_rgb(),
-            ChatColor::Rgb(rgb) => Some(rgb),
-        };
-        match rgb {
-            None => value.to_owned(),
-            Some(rgb) => colors::encode(&[Segment {
-                color: Some(rgb),
-                text: value.chars().take(CHAT_TEXT).collect(),
-            }]),
-        }
+        colors::plain(value)
     }
 }
 
+#[allow(dead_code)]
 fn choice_label(part: &Part) -> String {
     match part.color {
         None => "Default".into(),
@@ -263,12 +249,6 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
             list = list.push(text(format!("Message {message_number}")).size(14).color(p::GOLD));
             message_number += 1;
         }
-        let mut choices = vec![("Default".to_owned(), Message::WelcomeEdit(WelcomeEdit::Color(i, Choice::Default)))];
-        choices.extend(PALETTE.iter().map(|(name, rgb)| {
-            ((*name).to_owned(), Message::WelcomeEdit(WelcomeEdit::Color(i, Choice::Rgb(*rgb))))
-        }));
-        choices.push(("Custom…".to_owned(), Message::WelcomeEdit(WelcomeEdit::Color(i, Choice::Custom))));
-        let swatch = part.color.map(to_color).unwrap_or(p::TEXT);
         let mut line = row![
             effects::skin(
                 text_input("Text for this part", &part.text)
@@ -278,24 +258,9 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
                     .style(p::input),
                 Frame::Input,
             ),
-            text("■").size(18).color(swatch),
-            container(select(app, Menu::WelcomeColor(i.min(9) as u8), choice_label(part), choices)).width(130),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        if part.custom {
-            line = line.push(
-                effects::skin(
-                    text_input("RRGGBB", &part.hex)
-                        .on_input(move |v| Message::WelcomeEdit(WelcomeEdit::Hex(i, v)))
-                        .padding([6, 8])
-                        .size(14)
-                        .width(90)
-                        .style(p::input),
-                    Frame::Input,
-                ),
-            );
-        }
         line = line.push(action("Remove", Message::WelcomeEdit(WelcomeEdit::Remove(i)), parts.len() > 1));
         list = list.push(line);
     }
@@ -343,7 +308,7 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
                 action("−", Message::WelcomeEdit(WelcomeEdit::MaxChars(max.saturating_sub(10))), max > *MAX_CHARS_RANGE.start()),
                 text(max.to_string()).size(15).width(40).center(),
                 action("+", Message::WelcomeEdit(WelcomeEdit::MaxChars(max + 10)), max < *MAX_CHARS_RANGE.end()),
-                muted("Max characters per message (colours count). Lower it if the game cuts the end off."),
+                muted("Max characters per message. Lower it if the game cuts the end off."),
             ]
             .spacing(9)
             .align_y(Alignment::Center),
@@ -351,21 +316,6 @@ pub fn welcome_editor(app: &App) -> Element<'_, Message> {
         .push(muted("Preview (each line is one chat message, sent 1 second apart)"))
         .push(container(preview).padding(10).width(Fill).style(p::panel))
         .into()
-}
-
-/// Colour menu for the lobby chat box.
-pub fn chat_color_menu(app: &App) -> Element<'_, Message> {
-    let label = match app.form.profile.chat_color {
-        ChatColor::Default => "Default".to_owned(),
-        ChatColor::Mine => "My colour".to_owned(),
-        ChatColor::Rgb(rgb) => colors::name(rgb),
-    };
-    let mut choices = vec![
-        ("Default".to_owned(), Message::ChatColor(ChatColor::Default)),
-        ("My colour".to_owned(), Message::ChatColor(ChatColor::Mine)),
-    ];
-    choices.extend(PALETTE.iter().map(|(name, rgb)| ((*name).to_owned(), Message::ChatColor(ChatColor::Rgb(*rgb)))));
-    container(select(app, Menu::ChatColor, label, choices)).width(130).into()
 }
 
 #[cfg(test)]
@@ -379,7 +329,7 @@ mod tests {
         assert_eq!(parts.len(), 4);
         assert!(!parts[1].custom, "red is in the palette");
         assert!(parts[3].custom && parts[3].hex == "123456");
-        assert_eq!(encode(&parts), message);
+        assert_eq!(encode(&parts), "Hi #{playername}, rules: W3C", "colours are dropped when saved");
         assert_eq!(parts_of(""), vec![Part::default()]);
     }
 
@@ -390,9 +340,9 @@ mod tests {
         assert_eq!(parts.len(), 3);
         assert!(!parts[0].new_message && parts[1].new_message && !parts[2].new_message);
         assert_eq!(groups(&parts).len(), 2);
-        assert_eq!(encode(&parts), message);
+        assert_eq!(encode(&parts), "Hi #{playername}|nRules: no leaving");
         let mut empty = parts.clone();
         empty.push(Part { new_message: true, ..Part::default() });
-        assert_eq!(encode(&empty), message, "an empty new message is not saved");
+        assert_eq!(encode(&empty), "Hi #{playername}|nRules: no leaving", "an empty new message is not saved");
     }
 }

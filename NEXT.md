@@ -58,5 +58,5 @@ Add new ideas at the bottom of the right section. Keep each item short: what, wh
 
 ## Chat colours
 
-- v0.39.0 sends Warcraft III colour codes (`|cffRRGGBB…|r`) in the welcome and, optionally, in your own chat. Players report codes pasted into lobby chat show as colours; still to confirm for messages sent through the bot's UI socket (`SendGameChatMessage`). If raw codes show, consider an option that strips colours before sending.
-- Message length: the real Warcraft III lobby chat limit is not confirmed (reports range 120–255). v0.40.0 makes it a setting ("Max characters per message", default 240) and lets the welcome continue in up to 3 messages.
+- Tested (v0.45.1, live lobby): colour codes sent by the bot (`SendGameChatMessage`) are accepted and echoed back with the code, but the game shows the line in its normal lobby colour. Removed in v0.45.2; do not retry for lobby chat.
+- Message length: the real Warcraft III lobby chat limit is not confirmed (reports range 120–255). "Max characters per message" setting (default 240) and up to 3 welcome messages.
