@@ -1173,7 +1173,7 @@ fn current_game(app: &App) -> Element<'_, Message> {
         return space().height(0).into();
     };
     let reason = effects::skin(
-        text_input("Reason for Ban buttons (optional)", &app.ban_form_reason)
+        text_input("Reason for Ban buttons (default: Left the game early)", &app.ban_form_reason)
             .on_input(Message::BanFormReason)
             .padding([6, 12])
             .size(14)

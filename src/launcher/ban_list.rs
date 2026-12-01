@@ -157,8 +157,11 @@ impl App {
                 }
             }
             Message::BanLastPlayer(name) => {
+                // Players of the last game: "Left the game early" unless a reason is typed.
                 let name = name.clone();
-                if let Err(error) = self.ban_name(&name) {
+                let typed = self.ban_form_reason.trim().to_owned();
+                let reason = if typed.is_empty() { EARLY_LEAVE_REASON.to_owned() } else { typed };
+                if let Err(error) = self.ban_name_with(&name, &reason) {
                     self.notify(Err(error), "");
                 }
             }

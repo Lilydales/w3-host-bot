@@ -7,6 +7,14 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.45.3 - 2026-12-01
+
+### Changed
+- Default ban reason "Left the game early" for the Last game Ban buttons and History bans when no reason is typed (the boxes say so). Lobby Ban and the Options ban form are unchanged.
+
+### Fixed
+- Replay read retried once when the next lobby is created, if the first read after the match found no replay or a half-written one (Warcraft III may write it late). Activity says "Trying again when the next lobby is created". Early-leave auto-bans then apply to the right match.
+
 ## 0.45.2 - 2026-12-01
 
 ### Removed

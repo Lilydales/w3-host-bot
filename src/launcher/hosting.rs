@@ -288,6 +288,7 @@ impl App {
         }
         match event {
             Activity::LobbyCreated(name) => {
+                self.retry_replay();
                 // Keep the host's own stats and the last game's, which its card still shows.
                 let own = self.own_name.clone();
                 let last: Vec<String> = self
@@ -309,6 +310,9 @@ impl App {
                 self.in_game = true;
                 self.game_started_at = Some(Instant::now());
                 self.game_started_wall = Some(std::time::SystemTime::now());
+                // A new match: a pending retry for the previous one is dropped.
+                self.replay_retry = None;
+                self.replay_retried = false;
                 self.replay_missing = false;
                 // Keep the levels of the players who are now in the game.
                 let own = self.own_name.clone();

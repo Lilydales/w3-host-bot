@@ -311,8 +311,14 @@ impl App {
         if !self.form.profile.player_host {
             return;
         }
+        let since = self.game_started_wall;
+        let history_match = self.history.active_match();
+        self.start_replay_read(since, history_match);
+    }
+
+    fn start_replay_read(&mut self, since: Option<SystemTime>, history_match: Option<i64>) {
         let (sender, receiver) = mpsc::channel();
-        let (folder, since) = (self.replay_folder.clone(), self.game_started_wall);
+        let folder = self.replay_folder.clone();
         if thread::Builder::new()
             .name("ghost-replay".into())
             .spawn(move || {
@@ -320,8 +326,21 @@ impl App {
             })
             .is_ok()
         {
-            self.history.replay_match = self.history.active_match();
+            self.history.replay_match = history_match;
+            self.replay_since = since;
             self.replay_job = Some(receiver);
+        }
+    }
+
+    /// The next lobby is up: by now Warcraft III has finished writing the last match's
+    /// replay. If the first read found nothing (or a half-written file), read it once more.
+    pub(super) fn retry_replay(&mut self) {
+        if self.replay_job.is_some() {
+            return;
+        }
+        if let Some((since, history_match)) = self.replay_retry.take() {
+            self.log("Replay · reading the last match's replay again now that the next lobby is up");
+            self.start_replay_read(since, history_match);
         }
     }
 
@@ -349,17 +368,32 @@ impl App {
 
     pub(super) fn replay_read(&mut self, result: Result<Summary, ReplayError>) {
         let history_match = self.history.replay_match.take();
+        let since = self.replay_since.take();
+        // One retry per match, when the next lobby is created.
+        let first_try = !self.replay_retried;
         let summary = match result {
             Ok(summary) => summary,
             Err(ReplayError::Missing(reason)) => {
-                self.replay_missing = true;
-                self.log(&format!(
-                    "Replay · {reason} Choose the Replay folder to detect early leavers."
-                ));
+                if first_try {
+                    self.replay_retried = true;
+                    self.replay_retry = Some((since, history_match));
+                    self.log(&format!("Replay · {reason} Trying again when the next lobby is created."));
+                } else {
+                    self.replay_missing = true;
+                    self.log(&format!(
+                        "Replay · {reason} Choose the Replay folder to detect early leavers."
+                    ));
+                }
                 return;
             }
             Err(ReplayError::Unreadable(reason)) => {
-                self.log(&format!("Replay · {reason}"));
+                if first_try {
+                    self.replay_retried = true;
+                    self.replay_retry = Some((since, history_match));
+                    self.log(&format!("Replay · {reason} Trying again when the next lobby is created."));
+                } else {
+                    self.log(&format!("Replay · {reason}"));
+                }
                 return;
             }
         };

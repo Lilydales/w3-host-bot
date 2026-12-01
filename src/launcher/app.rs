@@ -337,6 +337,12 @@ pub struct App {
     pub replay_folder: Option<PathBuf>,
     /// The last match's replay could not be found; the Hosting page asks for the folder.
     pub replay_missing: bool,
+    /// Start time of the match whose replay is being read.
+    pub(super) replay_since: Option<std::time::SystemTime>,
+    /// A failed replay read to try again when the next lobby is created: (start, match).
+    pub(super) replay_retry: Option<(Option<std::time::SystemTime>, Option<i64>)>,
+    /// The current match's replay has already been retried once.
+    pub(super) replay_retried: bool,
     pub(super) replay_job: Option<
         std::sync::mpsc::Receiver<Result<ghost_reforged::replay::Summary, super::replays::ReplayError>>,
     >,
@@ -444,6 +450,9 @@ impl App {
             replay_folder: super::replays::load_folder(directory),
             replay_missing: false,
             replay_job: None,
+            replay_since: None,
+            replay_retry: None,
+            replay_retried: false,
             hosting_status: "Idle".into(),
             closing: None,
             probing: false,

@@ -81,7 +81,12 @@ impl App {
                     self.history.notice = "Cannot ban your own BattleTag.".into();
                     return;
                 }
-                let reason = self.history.ban_reason.trim().to_owned();
+                let typed = self.history.ban_reason.trim().to_owned();
+                let reason = if typed.is_empty() {
+                    super::ban_list::EARLY_LEAVE_REASON.to_owned()
+                } else {
+                    typed
+                };
                 self.history.notice = match self.ban_name_with(&name, &reason) {
                     Ok(()) => self.notice.clone(),
                     Err(error) => error,
@@ -220,7 +225,7 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
         right = right.push(
             container(column![
                 text(format!("Ban {name} from future lobbies?")).size(14),
-                styled_input("Reason (optional)", &h.ban_reason, HistoryAction::Reason),
+                styled_input("Reason (default: Left the game early)", &h.ban_reason, HistoryAction::Reason),
                 row![action("Cancel", msg(HistoryAction::Cancel), true), action("Confirm ban", msg(HistoryAction::Confirm), true)].spacing(8),
             ].spacing(8)).padding(10).style(p::panel),
         );
