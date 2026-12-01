@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.45.0 - 2026-12-01
+
+### Added
+- Welcome "Only on Direct Strike maps" (on by default, also for existing profiles): hosting any other map sends no welcome and no level line, without turning the welcome off. Options → Welcome has the switch.
+- Welcome on/off switch on the Hosting page (session bar under the lobby), live while hosting. Shows "Welcome (off: not Direct Strike)" when the selected map is not Direct Strike.
+
 ## 0.44.0 - 2026-12-01
 
 ### Added

@@ -24,6 +24,7 @@ impl App {
         self.save()?;
         let p = self.form.read()?;
         let rehost = p.rehosts(); // before fields are moved out of `p`
+        let welcome = p.effective_welcome();
         let map = p.map.ok_or("Select a Warcraft III map first.")?;
         let map = super::maps::validate(&map)?;
         let config = Config {
@@ -49,7 +50,7 @@ impl App {
             commands: p.commands,
             stats_path: Some(self.data_directory.join("players.json")),
             ban_path: Some(self.ban_path()),
-            welcome: p.welcome,
+            welcome,
             resume_lobby: true,
             // LobbyStart owns the game's native countdown. Never add a second one.
             countdown_seconds: 0,

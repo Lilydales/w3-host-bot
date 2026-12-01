@@ -24,6 +24,8 @@ pub struct Welcome {
     pub whisper: bool,
     /// Longest chat message, colour codes included. Lower it if the game cuts the end off.
     pub max_chars: usize,
+    /// Only welcome players on Direct Strike maps (the message is usually written for it).
+    pub ds_only: bool,
 }
 
 impl Default for Welcome {
@@ -34,6 +36,7 @@ impl Default for Welcome {
             level_line: false,
             whisper: false,
             max_chars: DEFAULT_MAX_CHARS,
+            ds_only: true,
         }
     }
 }
@@ -59,6 +62,16 @@ impl Welcome {
             ));
         }
         Ok(())
+    }
+
+    /// The welcome that actually applies to a map: off on other maps when `ds_only`.
+    pub fn for_map(&self, direct_strike: bool) -> Self {
+        let mut welcome = self.clone();
+        if self.ds_only && !direct_strike {
+            welcome.enabled = false;
+            welcome.level_line = false;
+        }
+        welcome
     }
 
     /// The welcome split into chat messages, without empty ones.
@@ -208,6 +221,7 @@ mod tests {
             level_line: false,
             whisper: false,
             max_chars: DEFAULT_MAX_CHARS,
+            ds_only: true,
         };
         assert_eq!(
             queue.next(&roster, &settings, 0).unwrap().payload["content"],
@@ -275,5 +289,18 @@ mod tests {
         // An old profile without the setting gets the default.
         let old: Welcome = serde_json::from_value(json!({"enabled": true, "message": "Hi"})).unwrap();
         assert_eq!(old.max_chars, DEFAULT_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_direct_strike_only_welcome_is_off_on_other_maps() {
+        let welcome = Welcome { level_line: true, ..Welcome::default() };
+        assert!(welcome.ds_only, "on by default, also for older profiles");
+        assert!(welcome.for_map(true).enabled);
+        let other = welcome.for_map(false);
+        assert!(!other.enabled && !other.level_line);
+        let everywhere = Welcome { ds_only: false, ..welcome };
+        assert!(everywhere.for_map(false).enabled);
+        let old: Welcome = serde_json::from_value(json!({"enabled": true, "message": "Hi"})).unwrap();
+        assert!(old.ds_only);
     }
 }

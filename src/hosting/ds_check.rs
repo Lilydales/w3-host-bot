@@ -459,6 +459,7 @@ mod tests {
                 level_line: true,
                 whisper: false,
                 max_chars: crate::welcome::DEFAULT_MAX_CHARS,
+                ds_only: false,
             },
             ..Config::default()
         };

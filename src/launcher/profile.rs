@@ -235,6 +235,15 @@ impl Profile {
         }
     }
 
+    /// The welcome that applies to the selected map ("Direct Strike only" honoured).
+    pub fn effective_welcome(&self) -> ghost_reforged::welcome::Welcome {
+        let direct_strike = self
+            .map
+            .as_deref()
+            .is_some_and(ghost_reforged::config::is_direct_strike_map);
+        self.welcome.for_map(direct_strike)
+    }
+
     pub fn live_settings(&self) -> ghost_reforged::hosting::LiveSettings {
         ghost_reforged::hosting::LiveSettings {
             minimum: self.players,
@@ -243,7 +252,7 @@ impl Profile {
             rehost_delay: self.rehost_delay_seconds,
             empty_refresh: self.empty_rehost_seconds,
             commands: self.commands.clone(),
-            welcome: self.welcome.clone(),
+            welcome: self.effective_welcome(),
             min_ds_level: self.min_ds_level,
             min_ds_matches: self.min_ds_matches,
             seat: if self.player_host { self.seat } else { Default::default() },

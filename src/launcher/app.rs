@@ -70,6 +70,8 @@ pub enum Message {
     Welcome(bool),
     /// Direct Strike: also send the "Name - Lv. X" line.
     WelcomeLevelLine(bool),
+    /// Welcome only on Direct Strike maps.
+    WelcomeDsOnly(bool),
     Rehost(bool),
     StopAfterMatch(bool),
     Private(bool),
@@ -797,6 +799,10 @@ impl App {
                 self.apply_settings();
             }
             Message::WelcomeEdit(edit) => self.welcome_edit(edit),
+            Message::WelcomeDsOnly(value) => {
+                self.form.profile.welcome.ds_only = value;
+                self.apply_settings();
+            }
             Message::OptionsTab(tab) => {
                 self.motion.close_menus();
                 self.options_tab = tab;

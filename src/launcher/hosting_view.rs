@@ -417,11 +417,29 @@ fn session_bar<'a>(app: &'a App, role: Option<String>) -> Element<'a, Message> {
             stop_after
         });
     }
+    bar = bar.push(welcome_switch(app));
     bar = bar.push(space().width(Fill));
     if let Some(role) = role {
         bar = bar.push(muted(role));
     }
     bar.into()
+}
+
+/// Welcome on/off right where you host, saying whether it applies to this map.
+fn welcome_switch(app: &App) -> Element<'_, Message> {
+    let welcome = &app.form.profile.welcome;
+    let applies = app.form.profile.effective_welcome().enabled;
+    let label = match (welcome.enabled, applies) {
+        (true, true) => "Welcome",
+        (true, false) => "Welcome (off: not Direct Strike)",
+        (false, _) => "Welcome",
+    };
+    iced::widget::toggler(welcome.enabled)
+        .label(label)
+        .size(16)
+        .text_size(13)
+        .on_toggle(Message::Welcome)
+        .into()
 }
 
 /// "Stop also exits W3" (live, saved with the profile) and Exit W3 while the game

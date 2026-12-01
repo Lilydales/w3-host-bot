@@ -393,6 +393,7 @@ fn live_settings_change_the_current_lobby_without_recreating_it() {
             level_line: false,
             whisper: false,
             max_chars: crate::welcome::DEFAULT_MAX_CHARS,
+                ds_only: false,
         },
         min_ds_level: 7,
         min_ds_matches: 40,

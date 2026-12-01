@@ -269,6 +269,11 @@ fn welcome_section(app: &App) -> Element<'_, Message> {
             .size(21)
             .text_size(14)
             .on_toggle(Message::Welcome),
+        toggler(profile.welcome.ds_only)
+            .label("Only on Direct Strike maps (no welcome when hosting other maps)")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::WelcomeDsOnly),
         super::color_edit::welcome_editor(app),
         toggler(profile.welcome.level_line)
             .label("Also send \"Name - Lv. X (N matches)\" as a separate line (Direct Strike)")
