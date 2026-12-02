@@ -98,7 +98,16 @@ fn load(map: &Path) -> Result<Rgba, String> {
         let Ok(bytes) = ghost_reforged::w3c_patch::read_member(&data, name) else { continue };
         found = true;
         if let Ok(picture) = decode(name, &bytes) {
-            return Ok(picture);
+            if name == CANDIDATES[0] {
+                // A custom preview is shown as the map maker drew it.
+                return Ok(picture);
+            }
+            // The minimap: like the game's lobby, add the start locations, gold mines
+            // and neutral buildings listed in war3map.mmp (if the map has one).
+            let icons = ghost_reforged::w3c_patch::read_member(&data, ICONS)
+                .map(|b| minimap_icons(&b))
+                .unwrap_or_default();
+            return Ok(with_icons(picture, &icons));
         }
     }
     Err(if found {
@@ -106,6 +115,118 @@ fn load(map: &Path) -> Result<Rgba, String> {
     } else {
         "This map has no preview image.".into()
     })
+}
+
+/// The minimap icon list written by the World Editor.
+const ICONS: &str = "war3map.mmp";
+/// The minimap is drawn on at least this many pixels per side, so icons stay crisp.
+const ICON_CANVAS: u32 = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IconKind {
+    Gold,
+    NeutralBuilding,
+    StartLocation,
+}
+
+/// One icon from `war3map.mmp`: position on a 256×256 grid and its colour (RGBA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Icon {
+    kind: IconKind,
+    x: u32,
+    y: u32,
+    rgba: [u8; 4],
+}
+
+/// `war3map.mmp`: u32 version, u32 count, then count × (u32 kind, u32 x, u32 y, BGRA).
+/// Unknown kinds are skipped; a damaged file gives no icons.
+fn minimap_icons(b: &[u8]) -> Vec<Icon> {
+    let Some(count) = u32_at(b, 4) else { return Vec::new() };
+    let mut icons = Vec::new();
+    for i in 0..count.min(1024) as usize {
+        let at = 8 + i * 16;
+        let (Some(kind), Some(x), Some(y), Some(c)) = (u32_at(b, at), u32_at(b, at + 4), u32_at(b, at + 8), b.get(at + 12..at + 16))
+        else {
+            break;
+        };
+        let kind = match kind {
+            0 => IconKind::Gold,
+            1 => IconKind::NeutralBuilding,
+            2 => IconKind::StartLocation,
+            _ => continue,
+        };
+        if x < 256 && y < 256 {
+            icons.push(Icon { kind, x, y, rgba: [c[2], c[1], c[0], 255] });
+        }
+    }
+    icons
+}
+
+/// Enlarges a small minimap (nearest pixel) and draws the icons on it.
+fn with_icons(picture: Rgba, icons: &[Icon]) -> Rgba {
+    if icons.is_empty() {
+        return picture;
+    }
+    let scale = (ICON_CANVAS / picture.width.max(picture.height).max(1)).max(1);
+    let mut out = upscale(&picture, scale);
+    let unit = out.width.min(out.height) as f32 / 256.0;
+    for icon in icons {
+        let cx = (icon.x as f32 + 0.5) * out.width as f32 / 256.0;
+        let cy = (icon.y as f32 + 0.5) * out.height as f32 / 256.0;
+        match icon.kind {
+            IconKind::StartLocation => {
+                disc(&mut out, cx, cy, 5.5 * unit, [0, 0, 0, 255]);
+                disc(&mut out, cx, cy, 4.5 * unit, icon.rgba);
+            }
+            IconKind::Gold => {
+                square(&mut out, cx, cy, 3.0 * unit, [0, 0, 0, 255]);
+                square(&mut out, cx, cy, 2.2 * unit, [255, 204, 0, 255]);
+            }
+            IconKind::NeutralBuilding => {
+                square(&mut out, cx, cy, 3.0 * unit, [0, 0, 0, 255]);
+                square(&mut out, cx, cy, 2.2 * unit, [230, 230, 230, 255]);
+            }
+        }
+    }
+    out
+}
+
+fn upscale(picture: &Rgba, scale: u32) -> Rgba {
+    if scale <= 1 {
+        return picture.clone();
+    }
+    let (w, h) = (picture.width * scale, picture.height * scale);
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let row = (y / scale) * picture.width;
+        for x in 0..w {
+            let s = ((row + x / scale) * 4) as usize;
+            pixels.extend_from_slice(&picture.pixels[s..s + 4]);
+        }
+    }
+    Rgba { width: w, height: h, pixels }
+}
+
+fn paint(picture: &mut Rgba, cx: f32, cy: f32, reach: f32, colour: [u8; 4], inside: impl Fn(f32, f32) -> bool) {
+    let (w, h) = (picture.width as i64, picture.height as i64);
+    let (x0, x1) = (((cx - reach).floor() as i64).max(0), ((cx + reach).ceil() as i64).min(w - 1));
+    let (y0, y1) = (((cy - reach).floor() as i64).max(0), ((cy + reach).ceil() as i64).min(h - 1));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if inside(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy) {
+                let at = ((y * w + x) * 4) as usize;
+                picture.pixels[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+}
+
+fn disc(picture: &mut Rgba, cx: f32, cy: f32, radius: f32, colour: [u8; 4]) {
+    paint(picture, cx, cy, radius, colour, |dx, dy| dx * dx + dy * dy <= radius * radius);
+}
+
+fn square(picture: &mut Rgba, cx: f32, cy: f32, half: f32, colour: [u8; 4]) {
+    paint(picture, cx, cy, half, colour, |dx, dy| dx.abs() <= half && dy.abs() <= half);
 }
 
 fn decode(name: &str, bytes: &[u8]) -> Result<Rgba, String> {
@@ -354,6 +475,36 @@ mod tests {
         let rle = tga_file(10, true, &[0x81, 0, 255, 0]);
         assert_eq!(tga(&rle).unwrap().pixels, [0, 255, 0, 255, 0, 255, 0, 255]);
         assert!(tga(b"short").is_none());
+    }
+
+    #[test]
+    fn minimap_icons_are_read_and_drawn() {
+        // Direct Strike 6.5.13f: red start location at (206, 101), a gold mine, an unknown kind.
+        let mut mmp = Vec::new();
+        for v in [0u32, 3] {
+            mmp.extend(v.to_le_bytes());
+        }
+        for (kind, x, y, bgra) in [(2u32, 206u32, 101u32, [3u8, 3, 255, 255]), (0, 10, 20, [0, 0, 0, 0]), (9, 1, 1, [0; 4])] {
+            for v in [kind, x, y] {
+                mmp.extend(v.to_le_bytes());
+            }
+            mmp.extend(bgra);
+        }
+        mmp.extend([1, 2, 3]); // trailing junk is ignored
+        let icons = minimap_icons(&mmp);
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0], Icon { kind: IconKind::StartLocation, x: 206, y: 101, rgba: [255, 3, 3, 255] });
+        assert_eq!(icons[1].kind, IconKind::Gold);
+        assert!(minimap_icons(b"bad").is_empty());
+
+        let base = Rgba { width: 256, height: 256, pixels: vec![0, 0, 128, 255].repeat(256 * 256) };
+        let drawn = with_icons(base.clone(), &icons);
+        assert_eq!((drawn.width, drawn.height), (512, 512));
+        let at = |x: u32, y: u32| drawn.pixels[((y * 512 + x) * 4) as usize..][..4].to_vec();
+        assert_eq!(at(413, 203), [255, 3, 3, 255]); // centre of the red start location
+        assert_eq!(at(21, 41), [255, 204, 0, 255]); // gold mine
+        assert_eq!(at(300, 300), [0, 0, 128, 255]); // untouched water
+        assert_eq!(with_icons(base.clone(), &[]), base);
     }
 
     #[test]

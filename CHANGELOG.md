@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.49.0 - 2026-12-03
+
+### Added
+- **Map preview shows the start locations**, like the game's own lobby: when a map has no custom `war3mapPreview.tga`, the minimap is enlarged and the icons from `war3map.mmp` are drawn on it — each start location as a dot in its player colour, gold mines in gold, neutral buildings in white. For Direct Strike this shows the two teams' spawns on the left and right. A custom preview is still shown as the map maker drew it; a map without `war3map.mmp` shows the plain minimap.
+
 ## 0.48.0 - 2026-12-03
 
 ### Added
