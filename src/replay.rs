@@ -245,7 +245,9 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
         names.insert(id, name);
         c.skip(4).ok_or_else(broken)?;
     }
-    while c.peek() == Some(0x39) {
+    // Extra records before the slot table: 0x39 (older 2.0 builds) and 0x38 (newer
+    // 2.0 builds, e.g. 7003). Both are id, sub-type, u32 length, data.
+    while matches!(c.peek(), Some(0x38 | 0x39)) {
         c.skip(2).ok_or_else(broken)?;
         let length = u32_at(data, c.at).ok_or_else(broken)? as usize;
         c.skip(4 + length).ok_or_else(broken)?;
@@ -326,6 +328,19 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_2_0_replay_with_0x38_records_is_read() {
+        // Real Direct Strike replay (Warcraft III 2.0, build 7003) that 0.46.4 rejected
+        // with "The replay header could not be read".
+        let summary = parse(include_bytes!("../tests/fixtures/ds-6.5.13f-2.0.w3g")).expect("readable");
+        assert!(summary.map.to_lowercase().contains("direct strike"), "{}", summary.map);
+        for name in ["L0v31yC0rn#1238", "Raba#11610", "Alz#1168", "OriginalDuck#11149", "Kora#1284", "Merkathon91#1419"] {
+            assert!(summary.players.iter().any(|p| p == name), "{name} in {:?}", summary.players);
+        }
+        assert!(summary.length_ms > 30 * 60_000, "{}", summary.length_ms);
+        assert!(!summary.saves.is_empty(), "Direct Strike save data found");
+    }
 
     #[test]
     fn the_map_path_is_read_from_the_encoded_settings() {

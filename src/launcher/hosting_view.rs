@@ -1195,24 +1195,29 @@ fn current_game(app: &App) -> Element<'_, Message> {
     ]
     .spacing(10);
     if let Some((status, error)) = &app.replay_status {
-        let mut line = row![
+        // Message full width, buttons on their own row underneath (no cramped column).
+        section = section.push(
             text(status.clone())
                 .size(13)
                 .color(if *error { p::ERROR } else { p::MUTED })
-                .width(Fill)
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+                .width(Fill),
+        );
         let idle = app.replay_job.is_none() && app.replay_last.is_some();
+        let mut buttons = row![].spacing(8).align_y(Alignment::Center);
+        let mut any = false;
         if idle && (*error || game.replay.is_none()) && !app.replay_wrong_map {
-            line = line.push(action("Read again", Message::ReadReplayAgain, true));
+            buttons = buttons.push(action("Read again", Message::ReadReplayAgain, true));
+            any = true;
         }
         if idle && *error {
-            line = line
+            buttons = buttons
                 .push(action("Choose replay…", Message::PickReplayFile, true))
                 .push(action("Ignore", Message::IgnoreReplay, true));
+            any = true;
         }
-        section = section.push(line);
+        if any {
+            section = section.push(buttons);
+        }
     }
     if let Some(summary) = &game.replay {
         section = section.push(replay_leavers(app, game, summary));

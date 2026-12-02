@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.46.5 - 2026-12-02
+
+### Fixed
+- "The replay header could not be read" for replays from newer Warcraft III 2.0 builds (e.g. 7003): they have `0x38` records before the slot table, which the reader did not expect. Both `0x38` and `0x39` are now skipped. Added the real replay as a test fixture (`tests/fixtures/ds-6.5.13f-2.0.w3g`).
+- Last game card: the replay message now uses the full width, with Read again / Choose replay… / Ignore on their own row underneath, instead of a narrow red column.
+
 ## 0.46.4 - 2026-12-02
 
 ### Fixed
