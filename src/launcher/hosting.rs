@@ -104,6 +104,7 @@ impl App {
 
     pub(super) fn poll_host(&mut self) {
         self.poll_replay();
+        self.map_preview.poll();
         // Today's totals are shown on the Hosting status bar too.
         if self.history.checkpoint(false) {
             self.history.refresh_days();

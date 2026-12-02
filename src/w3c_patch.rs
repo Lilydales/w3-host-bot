@@ -198,6 +198,12 @@ struct Archive {
 }
 
 fn open(data: &[u8]) -> Result<Archive, String> {
+    open_with(data, true)
+}
+
+/// `strict`: refuse archives the patcher cannot rewrite safely (extra data after the
+/// archive). Reading a single file (map preview) does not need that.
+fn open_with(data: &[u8], strict: bool) -> Result<Archive, String> {
     // The MPQ header is at 0 or after a 512-byte map header, on a 512-byte boundary.
     let base = (0..data.len().min(1 << 20))
         .step_by(512)
@@ -219,7 +225,7 @@ fn open(data: &[u8]) -> Result<Archive, String> {
             return Err("This map archive is too large to patch.".into());
         }
     }
-    if base + archive_size != data.len() {
+    if strict && base + archive_size != data.len() {
         return Err("The map has extra data after its archive; not patched.".into());
     }
     let hash_pos = u32_at(data, base + 16)? as usize;
@@ -307,6 +313,47 @@ impl Archive {
         }
         Ok((index, out))
     }
+}
+
+/// Reads one file from a map archive (for example its preview image). Supports the
+/// storage Warcraft III maps use: zlib-compressed sectors, single-unit and uncompressed
+/// files. Encrypted or otherwise compressed files are reported as unsupported.
+pub fn read_member(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    const SINGLE_UNIT: u32 = 0x0100_0000;
+    const ENCRYPTED: u32 = 0x0001_0000;
+    let archive = open_with(data, false)?;
+    let index = archive.block_of(name).ok_or_else(|| format!("The map has no {name}."))?;
+    let &[offset, packed, size, flags] = &archive.blocks[index * 4..index * 4 + 4] else {
+        return Err("The map archive is damaged.".into());
+    };
+    if flags & EXISTS == 0 || flags & ENCRYPTED != 0 {
+        return Err(format!("{name} is stored in a way that cannot be read."));
+    }
+    if flags & COMPRESS != 0 && flags & SINGLE_UNIT == 0 {
+        if flags != EXISTS | COMPRESS {
+            return Err(format!("{name} is stored in a way that cannot be read."));
+        }
+        return archive.read(data, name).map(|(_, bytes)| bytes);
+    }
+    let start = archive.base + offset as usize;
+    let raw = data
+        .get(start..start + packed as usize)
+        .ok_or("The map archive is damaged.")?;
+    let size = size as usize;
+    if flags & COMPRESS == 0 || raw.len() >= size {
+        return raw.get(..size).map(<[u8]>::to_vec).ok_or_else(|| "The map archive is damaged.".into());
+    }
+    if raw.first() != Some(&0x02) {
+        return Err(format!("{name} uses a compression that cannot be read."));
+    }
+    let mut out = Vec::with_capacity(size);
+    ZlibDecoder::new(&raw[1..])
+        .read_to_end(&mut out)
+        .map_err(|_| format!("{name} could not be unpacked."))?;
+    if out.len() != size {
+        return Err(format!("{name} could not be unpacked."));
+    }
+    Ok(out)
 }
 
 /// Packs a file the way the original is stored: sector offset table, then each sector
@@ -472,6 +519,17 @@ mod tests {
         out.extend(bytes(&hashes));
         out.extend(bytes(&blocks));
         out
+    }
+
+    #[test]
+    fn a_single_file_can_be_read_without_patching() {
+        let map = archive(SCRIPT_TEXT.as_bytes());
+        assert_eq!(read_member(&map, SCRIPT).unwrap(), SCRIPT_TEXT.as_bytes());
+        // Extra data after the archive (refused by the patcher) is fine for reading.
+        let mut longer = map.clone();
+        longer.extend_from_slice(b"trailing");
+        assert_eq!(read_member(&longer, SCRIPT).unwrap(), SCRIPT_TEXT.as_bytes());
+        assert!(read_member(&map, "war3mapPreview.tga").is_err());
     }
 
     #[test]

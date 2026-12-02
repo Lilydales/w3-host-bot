@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.48.0 - 2026-12-03
+
+### Added
+- **Map preview in the Lobby panel.** The picture stored in the selected map (`war3mapPreview.tga`, else the minimap `war3mapMap.dds` / `.blp` / `.tga`) is shown under the players, with the map's file name. Read once per selected map on a background thread; the map is never changed. If the map has no picture, or it is in an unsupported format, a short note is shown instead.
+- Small lobbies (up to 12 slots, e.g. Direct Strike's 6) no longer leave the bottom half empty: the player list takes only the height it needs and the preview fills the rest. Bigger lobbies keep the full height for the list. The Current game panel works the same way during a match.
+- `w3c_patch::read_member`: reads one file from a map archive (zlib sectors, single-unit or uncompressed; encrypted files are refused).
+
+### Changed
+- README rewritten for the current version (install and updates, features, chat commands, where files are saved, how the bot works, known limits, developer notes). Removed the outdated `ban.txt`, game-build and upstream notes.
+
 ## 0.47.0 - 2026-12-02
 
 ### Added

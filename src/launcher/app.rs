@@ -354,6 +354,8 @@ pub struct App {
     /// The current match's replay has already been retried once.
     pub(super) replay_retried: bool,
     /// What the replay worker is waiting for, shown on the Last game card.
+    /// Picture stored in the selected map, shown in the Lobby panel.
+    pub(super) map_preview: super::map_preview::MapPreview,
     pub(super) replay_progress: Option<super::replays::Progress>,
     pub(super) replay_job: Option<
         std::sync::mpsc::Receiver<Result<(ghost_reforged::replay::Summary, String), super::replays::ReplayError>>,
@@ -470,6 +472,7 @@ impl App {
             replay_missing: false,
             replay_job: None,
             replay_progress: None,
+            map_preview: Default::default(),
             replay_status: None,
             replay_last: None,
             replay_wrong_map: false,
@@ -566,6 +569,8 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Read the selected map's preview picture when the map changes (cheap otherwise).
+        self.map_preview.want(self.form.profile.map.as_deref());
         if let Some(task) = self.update_message(&message) {
             return task;
         }
@@ -1087,6 +1092,7 @@ impl App {
                 || (!self.hidden && self.preview.needs_poll())
                 || self.settings_due.is_some()
                 || self.replay_job.is_some()
+                || self.map_preview.busy()
             {
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::PollHost)
             } else {

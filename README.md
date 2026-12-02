@@ -1,43 +1,82 @@
 # GHost Reforged
 
-<img width="1710" height="1230" alt="image" src="https://github.com/user-attachments/assets/e330961d-d3ec-4e68-9d1c-1814ac907147" />
+<img width="1710" height="1230" alt="GHost Reforged hosting screen" src="https://github.com/user-attachments/assets/e330961d-d3ec-4e68-9d1c-1814ac907147" />
 
-A Warcraft III auto-host for Windows, written in Rust.
+A Warcraft III auto-host for Windows, written in Rust, with extra support for **Direct Strike**. One `.exe`, nothing else to install.
 
-Download [ghost-reforged.exe](https://github.com/Lilydales/w3-host-bot/releases/latest/download/ghost-reforged.exe) and run it. No installation required.
+## Install
 
-For a Start menu shortcut, run the [installer](https://github.com/Lilydales/w3-host-bot/releases/latest/download/GHost-Reforged-Setup-x64.exe), or paste this into PowerShell:
+- **Installer (recommended):** [GHost-Reforged-Setup-x64.exe](https://github.com/Lilydales/w3-host-bot/releases/latest/download/GHost-Reforged-Setup-x64.exe) adds a Start menu shortcut. Docs go in a `GHost Reforged docs` subfolder.
+- **Portable:** [ghost-reforged.exe](https://github.com/Lilydales/w3-host-bot/releases/latest/download/ghost-reforged.exe). Run it from any folder.
+- **PowerShell:** `irm https://github.com/Lilydales/w3-host-bot/releases/latest/download/install.ps1 | iex`
 
-```powershell
-irm https://github.com/Lilydales/w3-host-bot/releases/latest/download/install.ps1 | iex
-```
+Windows 10/11, 64-bit, no administrator rights. The bot checks this repo's releases every minute and offers **Update now**. If you approve during a match, it installs after the match and resumes hosting.
 
-Sign in to Battle.net, select a map from `Documents/Warcraft III/Maps` and click **Host**. Windows 10/11, 64-bit. No administrator rights required.
+## Quick start
 
-Auto start defaults to **Full**. Choose a minimum player count or use **Force start**. Players can use **!votestart** and **!votekick name**. Edit commands and the welcome message in **Options**, including while hosting. **Stop Hosting** closes the current lobby and stops new ones. Save presets in **Profiles**.
+1. Sign in to Battle.net.
+2. Choose a map (`Documents\Warcraft III\Maps`) and a game name such as `Mix Mode DS #{n}` (`{n}` counts up for each lobby).
+3. Click **Host**. The bot launches the game if needed, creates the lobby and starts it when full (or at your minimum player count). **Force start** starts now.
 
-**!status** shows what the lobby is waiting for; **!yes** joins the active vote; **!from [name]** shows Battle.net regions; **!map** shows the map; **!color color** changes your color when the map permits it; **!stats [name]** shows games started here and first/last seen dates. Statistics stay on the hosting computer and survive restarts. Use **!help** for the enabled list or **!help command** for details.
+Turn on **Play as host** (Options → Hosting) to take a player slot yourself; otherwise the bot uses an observer slot. **Stop Hosting** closes the lobby; **Stop hosting after this match** finishes the current game first. Closing the window asks whether to minimise to the tray or quit. Only one copy runs at a time.
 
-**Banning players.** Click **Ban** next to a player in the lobby. They are removed at once, and anyone on the list is removed again whenever they rejoin. The list is a plain text file, `ban.txt`, saved next to the program (or in the data folder if that location is not writable). The path is shown in the activity log when hosting starts. One player per line: `Name#1234` bans that exact BattleTag, a bare `Name` bans every BattleTag with that name, and lines starting with `//` are comments. Edit or delete the file while hosting and the change applies within a second. Warcraft III cannot block a join in advance, so a banned player may appear in the lobby for a moment before being removed.
+## Main features
 
-Closing the window keeps hosting in the system tray. Click the ghost to reopen it, or right-click and choose **Quit** to exit.
+| Area | What it does |
+|---|---|
+| Lobby | Team 1 / Team 2 view on Direct Strike, player colours, lobby chat (read and send), the map's preview picture, kick and ban buttons |
+| Welcome | Your own welcome message, split into up to 3 chat messages, sent before auto-start (`#{playername}`, `#{level}`, `#{matches}`). Direct Strike maps only by default |
+| Your seat | Direct Strike: keep the map default, pick a colour, or Random for each lobby |
+| Direct Strike filter | Kick players below a W3Champions level or match count |
+| Early leavers | After each match the replay is read. The **first** player who left before the limit is banned automatically (reason "Left the game early (m:ss)") |
+| Ban list | `bans.json`, managed in **Options → Ban list** (search, Unban). Changes apply within a second |
+| History | Local SQLite database of matches, rosters, early-leave bans, games played with each player and daily play time. **Import replays…** adds missed matches without duplicates |
+| DS levels | Every player's Direct Strike level, read from the save data in the replay, also for players not on W3Champions |
+| Map updates | Checks for new Direct Strike versions, downloads them from W3Champions into your W3C map folder, and can make a **W3C copy** (W3C rules for your own games) |
+| Sounds | Short cues for join, leave, chat, start and end. Replace the files in `%LOCALAPPDATA%\GHostReforged\sounds` |
+| Profiles | Each profile keeps its own map, game name, welcome, commands and options |
 
-Early test build for Warcraft III **3.0.0.24268**. The game runs in the background and the bot uses an observer slot. The host appears with a blank name in the lobby, including for joining players.
+## Chat commands
 
-Build from source: `powershell -File packaging/windows/build.ps1 -Setup` (Rust and the Visual Studio C++ build tools required).
+Players can type these in the lobby. Each can be turned off in **Options → Chat commands**.
 
-For the people selling hosting solutions with closed source softwares: Welcome to the open source world.
+| Command | What it does |
+|---|---|
+| `!votestart` / `!votecancel` | Start with a majority vote / cancel it |
+| `!votekick name` | Start a vote to kick a player |
+| `!yes` | Join the active vote |
+| `!status` | What the lobby is waiting for |
+| `!players`, `!from [name]`, `!map` | Players, Battle.net regions, the map |
+| `!color color` | Change colour when the map allows it |
+| `!stats [name]` | Games started here, first and last seen |
+| `!help [command]` | Enabled commands, or details for one |
 
-## Changes from upstream
+## Where things are saved
 
-This fork of [shideneyu/ghost-reforged](https://github.com/shideneyu/ghost-reforged) (Apache 2.0) changes the chat command prefix from `?` to `!` and adds the persistent ban list (`src/bans.rs`, the **Ban** button, and automatic removal in `src/hosting/`).
+| File | Location |
+|---|---|
+| Profiles, History (`history.sqlite3`), sounds, settings | `%LOCALAPPDATA%\GHostReforged` |
+| Ban list `bans.json` | Next to the program (or the data folder if that is not writable). The path is shown in Activity |
+| Activity log | `logs\hosting.log` (local time, capped at 2 MB) |
+| W3C copies of Direct Strike | `Documents\Warcraft III\Maps\GHost W3C` (originals are never changed) |
 
-## Temporary diagnostics: W3 protocol logging
+## How it works
 
-Investigation only, **off by default** (enable with `W3_PROTOCOL_LOG=1`). When on, each text frame exchanged with Warcraft III's local UI WebSocket is written as one compact line to `w3-protocol.log` (repeats of the same frame skipped; capped at 5 MB, rotated once to `w3-protocol.previous.log`) (current working directory; override with `W3_PROTOCOL_LOG_PATH`). RECV frames are logged before deserialization, SEND frames are the exact serialized frame. Keys containing password/token/cookie/secret/authorization/ticket are redacted. 
+The bot talks to Warcraft III through the game's own local interface (the same one its menus use) to create the lobby, chat, move slots, kick and start. After a match it reads the replay file. It never reads or changes the game's memory and does nothing during a match except what you click (**Leave game**, **Exit W3**).
 
-Disable: set `W3_PROTOCOL_LOG=0`. Remove: delete `src/protocol_log.rs`, the `pub mod protocol_log;` line in `src/lib.rs`, and the four `protocol_log::` calls in `src/transport.rs` (marked `TEMP`).
+Not verified or known limits:
 
-## Native ban (experimental, v0.4.2)
+- Lobby chat ignores colour codes sent by the bot, so messages are plain text.
+- Whispers only reach Battle.net friends, so welcomes use lobby chat.
+- Warcraft III's own ban lasts for that lobby only; `bans.json` is the ban that carries over.
+- W3Champions map links are internal, not a public API. If they change, the bot shows a warning.
 
-`Warcraft_III.exe` lists a `BanPlayerFromGameLobby` command beside `KickPlayerFromGameLobby`. The **Ban** button now saves the player to `ban.txt` as before, then sends `BanPlayerFromGameLobby` with `{"slot": N}` instead of a plain kick. The payload is a guess based on Kick and is not verified. If the game ignores it, the player stays in the lobby and the existing ban-list enforcement removes them within seconds, so nothing is lost. Check `w3-protocol.log` for how the game replied. Set `W3_NATIVE_BAN=0` to send a plain kick again. Manual **Kick** and vote-kick are unchanged.
+## For developers
+
+Build: `powershell -File packaging/windows/build.ps1 -Setup` (Rust and the Visual Studio C++ build tools). Tests: `cargo test`. GitHub Actions builds and publishes releases.
+
+- `CHANGELOG.md`: what changed in each version. `NEXT.md`: ideas and open items.
+- `tools/ds-w3c-patch`, `tools/ds-level`: Python reference versions of the W3C patch and the DS level decoder (the bot does both in Rust).
+- Diagnostics: set `W3_PROTOCOL_LOG=1` to log the game interface traffic to `w3-protocol.log` (off by default, compact, capped at 5 MB, secrets redacted). `W3_NATIVE_BAN=0` sends a plain kick instead of Warcraft III's lobby ban.
+
+This is a fork of [shideneyu/ghost-reforged](https://github.com/shideneyu/ghost-reforged) (Apache 2.0). See `LICENSE` and `NOTICE`.

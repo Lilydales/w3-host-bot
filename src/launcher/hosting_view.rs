@@ -661,25 +661,72 @@ fn lobby(app: &App) -> Element<'_, Message> {
     } else {
         "Lobby preview"
     };
-    let contents = column![
-        panel_header(caption, count),
-        scrollable(container(players).padding(iced::Padding {
-            right: 10.0,
-            ..Default::default()
-        }))
-        .style(p::scrollbar)
-        .height(Fill),
-        iced::widget::rule::horizontal(1),
-        session_bar(app, role),
-    ]
-    .spacing(9)
-    .height(Fill);
+    // Small lobbies (Direct Strike: 6 players) leave the bottom half empty: the list
+    // takes only the height it needs and the map's own preview picture fills the rest.
+    let slots = app
+        .lobby
+        .as_ref()
+        .map_or_else(|| app.form.players.parse::<usize>().unwrap_or(4), |l| l.slots.len());
+    let list = scrollable(container(players).padding(iced::Padding {
+        right: 10.0,
+        ..Default::default()
+    }))
+    .style(p::scrollbar);
+    let contents = with_map_card(app, panel_header(caption, count), list.into(), slots, role);
     effects::frame(
         container(contents)
             .padding(PANEL_PADDING)
             .height(Fill)
             .style(p::panel),
     )
+}
+
+/// Up to this many slots the player list shrinks to fit and the map preview fills the
+/// rest of the panel. Bigger lobbies keep the whole height for the list.
+const MAP_CARD_MAX_SLOTS: usize = 12;
+
+/// Header, player list, map preview (small lobbies only), session bar.
+fn with_map_card<'a>(
+    app: &'a App,
+    header: Element<'a, Message>,
+    list: Element<'a, Message>,
+    slots: usize,
+    role: Option<String>,
+) -> iced::widget::Column<'a, Message> {
+    let show_card = slots <= MAP_CARD_MAX_SLOTS && app.form.profile.map.is_some();
+    let mut contents = column![header].spacing(9).height(Fill);
+    if show_card {
+        contents = contents
+            .push(container(list).height(Length::Shrink))
+            .push(iced::widget::rule::horizontal(1))
+            .push(map_card(app));
+    } else {
+        contents = contents.push(container(list).height(Fill));
+    }
+    contents
+        .push(iced::widget::rule::horizontal(1))
+        .push(session_bar(app, role))
+}
+
+/// The selected map's own preview picture (or minimap), with its file name.
+fn map_card(app: &App) -> Element<'_, Message> {
+    let preview = &app.map_preview;
+    let picture: Element<'_, Message> = match (&preview.image, &preview.note) {
+        (Some(handle), _) => iced::widget::image(handle.clone())
+            .content_fit(iced::ContentFit::Contain)
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        (None, Some(note)) => container(muted(note.clone())).center_x(Fill).center_y(Fill).into(),
+        (None, None) => container(muted("Loading map preview…")).center_x(Fill).center_y(Fill).into(),
+    };
+    column![
+        container(picture).width(Fill).height(Fill),
+        container(muted(app.form.profile.map_label())).center_x(Fill),
+    ]
+    .spacing(6)
+    .height(Fill)
+    .into()
 }
 
 /// Small gold panel title with a right-aligned detail (count, state).
@@ -1144,21 +1191,20 @@ fn game_players<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Elemen
 }
 
 fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<'a, Message> {
-    let contents = column![
+    let list = scrollable(
+        container(game_players(app, game)).padding(iced::Padding {
+            right: 10.0,
+            ..Default::default()
+        }),
+    )
+    .style(p::scrollbar);
+    let contents = with_map_card(
+        app,
         panel_header("Current game", format!("{} other players", game.players.len())),
-        scrollable(
-            container(game_players(app, game)).padding(iced::Padding {
-                right: 10.0,
-                ..Default::default()
-            })
-        )
-        .style(p::scrollbar)
-        .height(Fill),
-        iced::widget::rule::horizontal(1),
-        session_bar(app, None),
-    ]
-    .spacing(9)
-    .height(Fill);
+        list.into(),
+        game.players.len() + 1,
+        None,
+    );
     effects::frame(
         container(contents)
             .padding(PANEL_PADDING)
