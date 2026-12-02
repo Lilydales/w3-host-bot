@@ -349,6 +349,8 @@ pub struct App {
     pub(super) replay_retry: Option<(Option<std::time::SystemTime>, Option<i64>)>,
     /// The current match's replay has already been retried once.
     pub(super) replay_retried: bool,
+    /// What the replay worker is waiting for, shown on the Last game card.
+    pub(super) replay_progress: Option<super::replays::Progress>,
     pub(super) replay_job: Option<
         std::sync::mpsc::Receiver<Result<(ghost_reforged::replay::Summary, String), super::replays::ReplayError>>,
     >,
@@ -463,6 +465,7 @@ impl App {
             replay_folder: super::replays::load_folder(directory),
             replay_missing: false,
             replay_job: None,
+            replay_progress: None,
             replay_status: None,
             replay_last: None,
             replay_wrong_map: false,

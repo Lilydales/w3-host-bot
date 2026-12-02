@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.46.4 - 2026-12-02
+
+### Fixed
+- "The replay header could not be read" right after a long match: the replay was read while Warcraft III (or OneDrive) was still writing it, and after one quick retry the bot gave up until the next lobby. Now the replay is read only once its size and save time have been unchanged for 3 seconds, and a failed read is retried (every 5 seconds or when the file changes) for the full 3-minute window before "Replay not read" is shown.
+- The Last game card shows "Waiting for the replay to finish saving…" / "Replay not readable yet · trying again…" while this happens.
+
 ## 0.46.3 - 2026-12-02
 
 ### Fixed

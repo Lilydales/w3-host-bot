@@ -207,12 +207,62 @@ pub(super) fn file_key(path: &Path) -> Option<String> {
 
 /// Waits for this match's replay, then reads it. Runs on its own thread. Replays in
 /// `skip` were already read for another match and are never used again.
+/// How long a replay's size and save time must stay unchanged before it is read.
+/// Warcraft III (and OneDrive, when Documents is synced) can take several seconds to
+/// finish writing a long match's replay.
+const SETTLE: Duration = Duration::from_secs(3);
+/// After a failed read of a settled file, wait this long before reading it again.
+const REREAD_AFTER: Duration = Duration::from_secs(5);
+
+/// Size and save time of a file, to see whether it is still being written.
+type Signature = (u64, Option<SystemTime>);
+
+fn signature(path: &Path) -> Option<Signature> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// Tracks one candidate file until it has stopped changing. Pure, for tests.
+#[derive(Default)]
+struct Settle {
+    current: Option<(PathBuf, Signature, Duration)>,
+}
+
+impl Settle {
+    /// Records what the file looks like at `now`; true once it has been unchanged
+    /// (and not empty) for `SETTLE`.
+    fn observe(&mut self, path: &Path, sig: Signature, now: Duration) -> bool {
+        match &self.current {
+            Some((p, s, since)) if p == path && *s == sig => sig.0 > 0 && now.saturating_sub(*since) >= SETTLE,
+            _ => {
+                self.current = Some((path.to_path_buf(), sig, now));
+                false
+            }
+        }
+    }
+}
+
+/// Shown on the Last game card while the worker waits (shared with the worker thread).
+pub(super) type Progress = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+fn report(progress: &Progress, text: &str) {
+    if let Ok(mut slot) = progress.lock()
+        && slot.as_deref() != Some(text)
+    {
+        *slot = Some(text.to_owned());
+    }
+}
+
 fn wait_and_read(
     folder: Option<PathBuf>,
     since: Option<SystemTime>,
     skip: std::collections::HashSet<String>,
+    progress: Progress,
 ) -> Result<(Summary, String), ReplayError> {
     thread::sleep(Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    let mut settle = Settle::default();
+    let mut failed: Option<(String, Duration)> = None;
     let used = |path: &Path| file_key(path).is_some_and(|key| skip.contains(&key));
     let mut already = None;
     let fresh = |path: &Path| {
@@ -253,21 +303,41 @@ fn wait_and_read(
         };
         if let Some(path) = &path
             && fresh(path)
+            && let Some(sig) = signature(path)
         {
-            // The game may still be writing; a second read covers a half-written file.
-            let summary = replay::read(path)
-                .or_else(|_| {
-                    thread::sleep(Duration::from_secs(2));
-                    replay::read(path)
-                })
-                .map_err(ReplayError::Unreadable)?;
-            return Ok((summary, file_key(path).unwrap_or_default()));
+            let now = started.elapsed();
+            // Only read once the file has stopped changing; a failed read is retried
+            // (the file may still be locked or finishing) for the whole 3 minutes.
+            let settled = settle.observe(path, sig, now);
+            let due = failed.as_ref().is_none_or(|(_, at)| now.saturating_sub(*at) >= REREAD_AFTER);
+            if settled && due {
+                report(&progress, "Reading the replay…");
+                match replay::read(path) {
+                    Ok(summary) => return Ok((summary, file_key(path).unwrap_or_default())),
+                    Err(reason) => {
+                        failed = Some((reason, now));
+                        // Wait for the next change (or REREAD_AFTER) before trying again.
+                        settle = Settle::default();
+                        report(&progress, "Replay not readable yet · trying again…");
+                    }
+                }
+            } else if failed.is_none() {
+                report(&progress, "Waiting for the replay to finish saving…");
+            }
+            seen = Some(path.clone());
+            thread::sleep(Duration::from_secs(1));
+            continue;
         }
         if let Some(path) = path.as_deref().filter(|p| used(p)) {
             already = Some(path.to_path_buf());
         }
         seen = path.or(seen);
         thread::sleep(Duration::from_secs(1));
+    }
+    if let Some((reason, _)) = failed {
+        return Err(ReplayError::Unreadable(format!(
+            "{reason} (tried for 3 minutes; the file may still be locked, e.g. by OneDrive)"
+        )));
     }
     Err(ReplayError::Missing(match (already, seen) {
         (Some(path), _) => format!(
@@ -382,13 +452,16 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         let folder = self.replay_folder.clone();
         let skip = self.history.read_replays(history_match);
+        let progress = Progress::default();
+        let shared = progress.clone();
         if thread::Builder::new()
             .name("ghost-replay".into())
             .spawn(move || {
-                let _ = sender.send(wait_and_read(folder, since, skip));
+                let _ = sender.send(wait_and_read(folder, since, skip, shared));
             })
             .is_ok()
         {
+            self.replay_progress = Some(progress);
             self.history.replay_match = history_match;
             self.replay_since = since;
             self.replay_last = Some((since, history_match));
@@ -480,12 +553,25 @@ impl App {
         };
         let result = match job.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                // Show what the worker is waiting for ("finish saving", "trying again").
+                let text = self
+                    .replay_progress
+                    .as_ref()
+                    .and_then(|p| p.lock().ok().and_then(|slot| slot.clone()));
+                if let Some(text) = text
+                    && self.replay_status.as_ref().map(|(t, _)| t.as_str()) != Some(text.as_str())
+                {
+                    self.replay_status = Some((text, false));
+                }
+                return;
+            }
             Err(mpsc::TryRecvError::Disconnected) => Err(ReplayError::Unreadable(
                 "Reading the replay stopped unexpectedly.".into(),
             )),
         };
         self.replay_job = None;
+        self.replay_progress = None;
         self.replay_read_file(result);
     }
 
@@ -762,6 +848,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replay_is_read_only_after_it_stops_changing() {
+        let path = Path::new("LastReplay.w3g");
+        let at = |s: u64| Duration::from_secs(s);
+        let mut settle = Settle::default();
+        // Still growing: never ready.
+        assert!(!settle.observe(path, (100, None), at(0)));
+        assert!(!settle.observe(path, (200, None), at(1)));
+        assert!(!settle.observe(path, (300, None), at(2)));
+        // Unchanged, but not for 3 seconds yet.
+        assert!(!settle.observe(path, (300, None), at(4)));
+        assert!(settle.observe(path, (300, None), at(5)), "unchanged for 3 s");
+        // An empty file is never read; another file starts over.
+        let mut empty = Settle::default();
+        assert!(!empty.observe(path, (0, None), at(0)));
+        assert!(!empty.observe(path, (0, None), at(9)));
+        assert!(!settle.observe(Path::new("other.w3g"), (300, None), at(6)));
+    }
     use ghost_reforged::replay::Leave;
 
     fn summary() -> Summary {
