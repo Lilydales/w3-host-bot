@@ -130,6 +130,10 @@ pub enum Message {
     PickReplayFile,
     ReplayFilePicked(Result<Option<PathBuf>, String>),
     IgnoreReplay,
+    /// History: import missed matches from a folder of replays.
+    ImportReplays,
+    ImportFolderPicked(Result<Option<PathBuf>, String>),
+    ImportScanned(Result<Vec<super::replay_import::Scanned>, String>),
     EarlyLeaveRule(super::profile::EarlyLeaveRule),
     EarlyLeaveMinutes(u32),
     EndBufferMinutes(u32),
@@ -569,6 +573,9 @@ impl App {
             return task;
         }
         if let Some(task) = self.replay_message(&message) {
+            return task;
+        }
+        if let Some(task) = self.import_message(&message) {
             return task;
         }
         if let Some(task) = self.game_message(&message) {

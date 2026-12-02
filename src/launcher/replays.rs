@@ -199,6 +199,20 @@ pub fn to_ban(
 
 /// Identity of one written replay: path, save time and size. When Warcraft III
 /// overwrites `LastReplay.w3g` for the next match, the time and size change.
+/// Identity of a replay's contents ("sha256:…"): the same replay under another name or
+/// in another folder has the same key.
+pub(super) fn content_key(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).ok()?;
+    let digest = Sha256::digest(&bytes);
+    let mut key = String::from("sha256:");
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(key, "{byte:02x}");
+    }
+    Some(key)
+}
+
 pub(super) fn file_key(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
@@ -516,7 +530,7 @@ impl App {
         self.replay_missing = false;
         self.replay_wrong_map = false;
         self.replay_status = Some(("Replay ignored for this match.".into(), false));
-        self.history.note_replay(history_match, None, "Replay ignored");
+        self.history.note_replay(history_match, &[], "Replay ignored");
         self.log("Replay · ignored for the last match");
         self.history_changed();
     }
@@ -599,7 +613,16 @@ impl App {
             .map
             .as_deref()
             .is_some_and(ghost_reforged::config::is_direct_strike_map);
-        if !direct_strike || summary.saves.is_empty() {
+        if !direct_strike {
+            return 0;
+        }
+        self.record_levels_from(summary, None)
+    }
+
+    /// Reads every player's Direct Strike level from a replay's save data and saves it.
+    /// `played` is the match's local start time (None = now).
+    pub(super) fn record_levels_from(&mut self, summary: &Summary, played: Option<&str>) -> usize {
+        if summary.saves.is_empty() {
             return 0;
         }
         let levels: Vec<(String, u32, u64)> = summary
@@ -609,13 +632,19 @@ impl App {
                 ghost_reforged::ds_level::read(save).map(|(level, xp)| (name.clone(), level, xp))
             })
             .collect();
+        // Imports (`played` set) report one summary line instead of one per replay.
+        let quiet = played.is_some();
         if levels.is_empty() {
-            self.log("Replay · Direct Strike levels could not be read (the map's save format may have changed).");
+            if !quiet {
+                self.log("Replay · Direct Strike levels could not be read (the map's save format may have changed).");
+            }
             return 0;
         }
-        let list: Vec<String> = levels.iter().map(|(name, level, _)| format!("{name} {level}")).collect();
-        self.log(&format!("Replay · Direct Strike levels: {}", list.join(", ")));
-        self.history.record_levels(&levels);
+        if !quiet {
+            let list: Vec<String> = levels.iter().map(|(name, level, _)| format!("{name} {level}")).collect();
+            self.log(&format!("Replay · Direct Strike levels: {}", list.join(", ")));
+        }
+        self.history.record_levels(&levels, played);
         levels.len()
     }
 
@@ -643,7 +672,7 @@ impl App {
                     format!("The replay found is from another map ({map}), not Direct Strike. Choose the Direct Strike replay, or Ignore."),
                     true,
                 ));
-                self.history.note_replay(history_match, None, &format!("Replay not read: the replay found was {map}"));
+                self.history.note_replay(history_match, &[], &format!("Replay not read: the replay found was {map}"));
                 self.log(&format!("Replay · the replay found is {map}, not Direct Strike; waiting for you to choose or ignore"));
                 self.history_changed();
                 return;
@@ -665,7 +694,7 @@ impl App {
                 } else {
                     self.replay_missing = missing;
                     self.replay_status = Some((format!("Replay not read: {reason}"), true));
-                    self.history.note_replay(history_match, None, &format!("Replay not read: {reason}"));
+                    self.history.note_replay(history_match, &[], &format!("Replay not read: {reason}"));
                     self.log(&format!("Replay · {reason}"));
                 }
                 self.history_changed();
@@ -757,7 +786,12 @@ impl App {
             Some(name) => format!("{status} · {name}"),
             None => status.clone(),
         };
-        self.history.note_replay(history_match, (!file.is_empty()).then_some(file.as_str()), &note);
+        // Remember the file and its contents, so a renamed copy is never imported again.
+        let mut files = vec![file.clone()];
+        if let Some(key) = file.split('|').next().filter(|p| !p.is_empty()).and_then(|p| content_key(Path::new(p))) {
+            files.push(key);
+        }
+        self.history.note_replay(history_match, &files, &note);
         self.replay_status = Some((status, false));
         self.history_changed();
     }
@@ -885,6 +919,8 @@ mod tests {
             length_ms: (28 * 60 + 1) * 1000,
             saves: Default::default(),
             map: String::new(),
+            host: String::new(),
+            game: String::new(),
         }
     }
 
@@ -917,6 +953,8 @@ mod tests {
             length_ms: 600_000,
             saves: Default::default(),
             map: String::new(),
+            host: String::new(),
+            game: String::new(),
         };
         let window = Window::from_minutes(8, 0);
         let names = |rule, own| -> Vec<String> {
@@ -957,6 +995,8 @@ mod tests {
             length_ms: 190_000,
             saves: Default::default(),
             map: String::new(),
+            host: String::new(),
+            game: String::new(),
         };
         let window = Window::from_minutes(8, 2);
         let names: Vec<_> = early(&short, window).iter().map(|l| l.name.clone()).collect();

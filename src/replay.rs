@@ -44,6 +44,9 @@ pub struct Summary {
     pub saves: BTreeMap<String, String>,
     /// The map the match was played on (from the encoded settings), "" if unknown.
     pub map: String,
+    /// The game's host (first player record) and lobby name, e.g. "Mix Mode DS #68".
+    pub host: String,
+    pub game: String,
 }
 
 impl Summary {
@@ -233,8 +236,9 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
     let mut c = Cursor { bytes: data, at: 4 };
     let mut names = BTreeMap::new();
     let (id, name) = c.player().ok_or_else(broken)?;
+    let host = name.clone();
     names.insert(id, name);
-    c.text().ok_or_else(broken)?; // game name
+    let game = c.text().ok_or_else(broken)?;
     c.text().ok_or_else(broken)?; // empty
     let settings_start = c.at;
     c.text().ok_or_else(broken)?; // encoded settings
@@ -279,6 +283,8 @@ fn parse_data(data: &[u8]) -> Result<Summary, String> {
     let mut summary = Summary {
         players: playing,
         map: map_from_settings(settings),
+        host,
+        game,
         ..Summary::default()
     };
     let mut time = 0u64;
@@ -339,6 +345,8 @@ mod tests {
             assert!(summary.players.iter().any(|p| p == name), "{name} in {:?}", summary.players);
         }
         assert!(summary.length_ms > 30 * 60_000, "{}", summary.length_ms);
+        assert_eq!(summary.host, "L0v31yC0rn#1238");
+        assert_eq!(summary.game, "Mix Mode DS #68");
         assert!(!summary.saves.is_empty(), "Direct Strike save data found");
     }
 

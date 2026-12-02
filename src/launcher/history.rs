@@ -8,7 +8,7 @@ fn unix_now() -> u64 {
 
 /// Resolve the local calendar time in Windows, not in the SQLite DLL.
 #[cfg(windows)]
-fn local_stamp(epoch: u64) -> Result<String, String> {
+pub(super) fn local_stamp(epoch: u64) -> Result<String, String> {
     use windows_sys::Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
         System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx},
@@ -30,7 +30,7 @@ fn local_stamp(epoch: u64) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn local_stamp(_: u64) -> Result<String, String> {
+pub(super) fn local_stamp(_: u64) -> Result<String, String> {
     Err("Local history requires Windows.".into())
 }
 
@@ -88,6 +88,47 @@ pub(super) struct Day {
     pub games: u64,
 }
 
+/// One replay to import into History.
+pub(super) struct ReplayImport {
+    pub room: String,
+    pub map: String,
+    /// When the match started (seconds since 1970): replay save time minus its length.
+    pub started_epoch: u64,
+    pub length_ms: u64,
+    pub players: Vec<String>,
+    /// Your BattleTag(s), marked as "you" in the roster.
+    pub own: Vec<String>,
+    /// "path|saved|size" and "sha256:…".
+    pub files: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ImportOutcome {
+    /// A new match was added.
+    Added,
+    /// The replay belongs to a match already in History (recorded live, replay missing).
+    Attached(i64),
+    /// This replay (or a copy of it) is already in History.
+    Duplicate,
+    Failed(String),
+}
+
+/// "YYYY-MM-DD HH:MM:SS" → seconds on a continuous scale (for comparing two stamps).
+fn stamp_seconds(stamp: &str) -> Option<u64> {
+    let number = |range: std::ops::Range<usize>| stamp.get(range)?.parse::<i64>().ok();
+    let (y, m, d) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hh, mm, ss) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
+}
+
 #[derive(Default)]
 pub(super) struct History {
     db: Option<db::Db>,
@@ -105,6 +146,9 @@ pub(super) struct History {
     pub notice: String,
     active: Option<i64>,
     pub replay_match: Option<i64>,
+    /// "Import replays…" is reading a folder, and its last result.
+    pub importing: bool,
+    pub import_note: String,
     checkpoint: Option<Instant>,
     /// Games each player started with you under this bot: lower-case name →
     /// (games, local date of the most recent one). Only this bot's own history.
@@ -202,13 +246,15 @@ impl History {
     }
 
     /// Records the outcome of reading a match's replay, and which file was used.
-    pub fn note_replay(&mut self, match_id: Option<i64>, file: Option<&str>, note: &str) {
+    /// `files` are the replay's identities: "path|saved|size" and "sha256:…" (contents),
+    /// so the same replay is recognised again even after it was copied or renamed.
+    pub fn note_replay(&mut self, match_id: Option<i64>, files: &[String], note: &str) {
         if self.db.is_none() {
             return;
         }
         let id = match_id.map_or_else(|| "NULL".to_owned(), |id| id.to_string());
         let mut sql = String::new();
-        if let Some(file) = file {
+        for file in files.iter().filter(|f| !f.is_empty()) {
             let _ = write!(sql, "INSERT OR REPLACE INTO replay_files VALUES ({},{id});", literal(file));
         }
         if let Some(match_id) = match_id {
@@ -219,18 +265,123 @@ impl History {
         }
     }
 
-    /// Saves Direct Strike levels read from a replay (newest wins).
-    pub fn record_levels(&mut self, levels: &[(String, u32, u64)]) {
+    /// True when any of these replay identities was already recorded (read or imported).
+    pub fn replay_known(&mut self, files: &[String]) -> bool {
+        if self.db.is_none() {
+            return false;
+        }
+        let list: Vec<String> = files.iter().filter(|f| !f.is_empty()).map(|f| literal(f)).collect();
+        if list.is_empty() {
+            return false;
+        }
+        self.sql(&format!("SELECT 1 FROM replay_files WHERE file IN ({}) LIMIT 1", list.join(",")))
+            .is_some_and(|rows| !rows.is_empty())
+    }
+
+    /// Every BattleTag recorded as "you" in History.
+    pub fn own_names(&mut self) -> Vec<String> {
+        if self.db.is_none() {
+            return Vec::new();
+        }
+        self.sql("SELECT DISTINCT player FROM roster WHERE own=1")
+            .map(|rows| rows.into_iter().filter_map(|r| r.into_iter().next()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Adds a match from an imported replay, or attaches the replay to the match it
+    /// belongs to. The same match = same room name, started within 15 minutes
+    /// (`started` = replay save time minus its length).
+    pub fn import_replay(&mut self, import: &ReplayImport) -> ImportOutcome {
+        if self.db.is_none() {
+            return ImportOutcome::Failed("History is not available.".into());
+        }
+        if self.replay_known(&import.files) {
+            return ImportOutcome::Duplicate;
+        }
+        let Ok(started) = local_stamp(import.started_epoch) else {
+            return ImportOutcome::Failed("could not work out the local start time".into());
+        };
+        let Some(candidates) = self.sql(&format!(
+            "SELECT id, started, EXISTS (SELECT 1 FROM replay_files f WHERE f.match_id = m.id) \
+             FROM matches m WHERE room = {}",
+            literal(&import.room)
+        )) else {
+            return ImportOutcome::Failed("History could not be searched".into());
+        };
+        let target = stamp_seconds(&started);
+        let existing = candidates
+            .iter()
+            .filter_map(|r| Some((r.first()?.parse::<i64>().ok()?, stamp_seconds(r.get(1)?)?, r.get(2)? == "1")))
+            .filter(|(_, at, _)| target.is_some_and(|t| t.abs_diff(*at) <= 15 * 60))
+            .min_by_key(|(_, at, _)| target.map_or(u64::MAX, |t| t.abs_diff(*at)));
+        let duration = import.length_ms / 1000;
+        let files: String = import
+            .files
+            .iter()
+            .filter(|f| !f.is_empty())
+            .map(|f| format!("INSERT OR REPLACE INTO replay_files VALUES ({}, (SELECT id FROM import_target));", literal(f)))
+            .collect();
+        let note = literal(&import.note);
+        let (sql, outcome) = match existing {
+            // The match is there and already has its replay: this file is another copy.
+            Some((_, _, true)) => return ImportOutcome::Duplicate,
+            Some((id, _, false)) => (
+                format!(
+                    "BEGIN; CREATE TEMP TABLE IF NOT EXISTS import_target(id INTEGER); DELETE FROM import_target; \
+                     INSERT INTO import_target VALUES ({id}); \
+                     UPDATE matches SET duration = coalesce(duration, {duration}) WHERE id = {id}; \
+                     {files} INSERT OR REPLACE INTO replay_notes VALUES ({id}, {note}); COMMIT;"
+                ),
+                ImportOutcome::Attached(id),
+            ),
+            None => {
+                let mut roster = String::new();
+                for player in &import.players {
+                    let own = import.own.iter().any(|o| o.eq_ignore_ascii_case(player));
+                    let _ = write!(
+                        roster,
+                        "INSERT OR REPLACE INTO roster VALUES ((SELECT id FROM import_target), {}, {});",
+                        literal(player),
+                        u8::from(own)
+                    );
+                }
+                (
+                    format!(
+                        "BEGIN; INSERT INTO matches(room,map,started,duration,state) VALUES ({},{},{},{duration},'Imported'); \
+                         CREATE TEMP TABLE IF NOT EXISTS import_target(id INTEGER); DELETE FROM import_target; \
+                         INSERT INTO import_target SELECT max(id) FROM matches; {roster} {files} \
+                         INSERT OR REPLACE INTO replay_notes VALUES ((SELECT id FROM import_target), {note}); COMMIT;",
+                        literal(&import.room),
+                        literal(&import.map),
+                        literal(&started)
+                    ),
+                    ImportOutcome::Added,
+                )
+            }
+        };
+        let Some(db) = &self.db else { return ImportOutcome::Failed("History is not available.".into()) };
+        match db.exec(&sql) {
+            Ok(_) => outcome,
+            Err(error) => {
+                let _ = db.exec("ROLLBACK");
+                ImportOutcome::Failed(error)
+            }
+        }
+    }
+
+    /// Saves Direct Strike levels read from a replay. `seen` is when that match was
+    /// played (local time, default now); an older replay never replaces a newer level.
+    pub fn record_levels(&mut self, levels: &[(String, u32, u64)], seen: Option<&str>) {
         if self.db.is_none() || levels.is_empty() {
             return;
         }
-        let seen = local_stamp(unix_now()).unwrap_or_default();
+        let seen = seen.map_or_else(|| local_stamp(unix_now()).unwrap_or_default(), str::to_owned);
         let mut sql = "BEGIN;".to_owned();
         for (name, level, xp) in levels {
             let _ = write!(
                 sql,
                 "INSERT INTO ds_levels VALUES ({},{level},{xp},{}) ON CONFLICT(player) DO UPDATE \
-                 SET level=excluded.level, xp=excluded.xp, seen=excluded.seen;",
+                 SET level=excluded.level, xp=excluded.xp, seen=excluded.seen WHERE excluded.seen >= ds_levels.seen;",
                 literal(name),
                 literal(&seen)
             );
@@ -308,11 +459,11 @@ impl History {
         let needle = literal(self.filter.trim());
         let offset = u64::from(self.page) * 20;
         let Some(rows) = self.sql(&format!("SELECT id,room,map,started,duration,state, \
-            (SELECT count(*) FROM matches earlier WHERE earlier.id <= m.id \
-                AND substr(earlier.started,1,10)=substr(m.started,1,10)), \
+            (SELECT count(*) FROM matches earlier WHERE substr(earlier.started,1,10)=substr(m.started,1,10) \
+                AND (earlier.started < m.started OR (earlier.started = m.started AND earlier.id <= m.id))), \
             coalesce((SELECT note FROM replay_notes n WHERE n.match_id=m.id),'') FROM matches m \
             WHERE {needle}='' OR instr(lower(room),lower({needle}))>0 OR EXISTS (SELECT 1 FROM roster r \
-            WHERE r.match_id=m.id AND instr(lower(r.player),lower({needle}))>0) ORDER BY id DESC LIMIT 21 OFFSET {offset}"))
+            WHERE r.match_id=m.id AND instr(lower(r.player),lower({needle}))>0) ORDER BY started DESC, id DESC LIMIT 21 OFFSET {offset}"))
         else { return; };
         self.more = rows.len() > 20;
         self.games = rows.into_iter().take(20).filter_map(|r| Some(Game { id: r[0].parse().ok()?, room: r[1].clone(),
@@ -483,13 +634,15 @@ fn history_persists_roster_and_reason_after_reopen() {
     assert!(h.players[0].own);
     h.refresh_together();
     assert_eq!(h.together("GUEST#42").map(|(n, _)| n), Some(1));
-    h.note_replay(Some(id), Some("C:/R/LastReplay.w3g|100|5"), "Replay read · 3:12");
+    h.note_replay(Some(id), &["C:/R/LastReplay.w3g|100|5".to_owned()], "Replay read · 3:12");
     assert!(h.read_replays(None).contains("C:/R/LastReplay.w3g|100|5"));
     assert!(h.read_replays(Some(id)).is_empty(), "the same match may read it again");
     h.refresh_games();
     assert!(h.games.iter().any(|g| g.replay == "Replay read · 3:12"));
-    h.record_levels(&[("Guest#42".into(), 30, 110_300)]);
-    h.record_levels(&[("guest#42".into(), 31, 120_000)]);
+    h.record_levels(&[("Guest#42".into(), 30, 110_300)], None);
+    h.record_levels(&[("guest#42".into(), 31, 120_000)], None);
+    // An older replay (imported later) does not replace a newer level.
+    h.record_levels(&[("guest#42".into(), 20, 50_000)], Some("2000-01-01 00:00:00"));
     assert_eq!(h.ds_level("GUEST#42"), Some(31), "newest level wins, any case");
     assert!(h.together("Me#1").is_none(), "the host is not counted as a guest");
     assert_eq!(h.players[1].early_reason, "Left the game early (3:12)");
@@ -503,4 +656,58 @@ fn usage_counts_both_sides_of_local_midnight() {
     }).unwrap().unwrap();
     assert!(query.contains(&format!("({},2,2)", literal("2026-11-28"))));
     assert!(query.contains(&format!("({},3,3)", literal("2026-11-29"))));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn importing_replays_adds_attaches_and_never_duplicates() {
+    if !db::available_for_test() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(dir.path());
+    assert!(h.db.is_some(), "{}", h.error.as_deref().unwrap_or("History database did not open."));
+    // A match recorded live whose replay could not be read.
+    h.started_hosting();
+    h.game_started("Mix Mode DS #68", "Direct Strike", &["Raba#11610".into()], Some("Me#1"));
+    let live = h.active_match().expect("live match");
+    h.finish_match(None, "Finished");
+    let now = unix_now();
+    let import = |room: &str, started: u64, files: &[&str]| ReplayImport {
+        room: room.into(),
+        map: "Direct Strike 6.5.13f".into(),
+        started_epoch: started,
+        length_ms: 2_258_000,
+        players: vec!["Me#1".into(), "Raba#11610".into()],
+        own: vec!["Me#1".into()],
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        note: "Imported replay · 37:38".into(),
+    };
+    // Same room, started 2 minutes off: attached to the live match, not added.
+    assert_eq!(h.import_replay(&import("Mix Mode DS #68", now - 120, &["a|1|2", "sha256:aa"])), ImportOutcome::Attached(live));
+    // The same replay again, or a renamed copy (same contents): duplicate.
+    assert_eq!(h.import_replay(&import("Mix Mode DS #68", now - 120, &["a|1|2", "sha256:aa"])), ImportOutcome::Duplicate);
+    assert_eq!(h.import_replay(&import("Mix Mode DS #68", now - 120, &["copy|9|2", "sha256:aa"])), ImportOutcome::Duplicate);
+    // A different replay of a match that already has one: duplicate, never a second match.
+    assert_eq!(h.import_replay(&import("Mix Mode DS #68", now - 60, &["b|1|2", "sha256:bb"])), ImportOutcome::Duplicate);
+    // A match the bot never recorded: added once.
+    assert_eq!(h.import_replay(&import("Mix Mode DS #61", now - 86_400, &["c|1|2", "sha256:cc"])), ImportOutcome::Added);
+    assert_eq!(h.import_replay(&import("Mix Mode DS #61", now - 86_400, &["c2|1|2", "sha256:cc"])), ImportOutcome::Duplicate);
+    h.filter.clear();
+    h.refresh_games();
+    assert_eq!(h.games.len(), 2, "one live + one imported");
+    let added = h.games.iter().find(|g| g.room == "Mix Mode DS #61").unwrap();
+    assert_eq!(added.state, "Imported");
+    assert_eq!(added.duration, Some(2258));
+    h.refresh_together();
+    assert_eq!(h.together("raba#11610").map(|(n, _)| n), Some(2));
+    assert_eq!(h.own_names(), vec!["Me#1".to_owned()]);
+}
+
+#[cfg(test)]
+#[test]
+fn stamps_compare_across_days() {
+    let a = stamp_seconds("2026-12-01 23:55:00").unwrap();
+    let b = stamp_seconds("2026-12-02 00:05:00").unwrap();
+    assert_eq!(b - a, 600);
+    assert_eq!(stamp_seconds("2024-03-01 00:00:00").unwrap() - stamp_seconds("2024-02-28 00:00:00").unwrap(), 2 * 86_400);
+    assert!(stamp_seconds("bad").is_none());
 }

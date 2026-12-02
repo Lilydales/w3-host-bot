@@ -31,6 +31,7 @@ mod preview_view;
 mod process;
 mod profile;
 mod replays;
+mod replay_import;
 mod select;
 mod sounds;
 mod storage;

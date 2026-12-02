@@ -7,6 +7,21 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.47.0 - 2026-12-02
+
+### Added
+- History → **Import replays…**: choose a replay folder (subfolders such as Autosaved included) to add matches the bot missed, e.g. while replays could not be read.
+  - Only games you hosted are imported (the replay's host is one of your BattleTags); W3Champions ladder replays in the same folder are skipped.
+  - No duplicates: each replay is recognised by its contents (SHA-256) and by path/save time/size, so the same replay, a renamed copy (`LastReplay.w3g` vs `w3c-….w3g`) or importing the folder again is never added twice. Live reads now also store the contents key.
+  - A replay whose match is already in History (same room name, started within 15 minutes) is attached to that match instead of adding a second one; a match that already has a replay is never given another.
+  - New matches are marked "Imported" with their real start time and length, count in daily games and "games with you", and Direct Strike levels are saved with the match date (an older replay never replaces a newer level).
+  - Nobody is banned by an import. Early leavers under your current rule are noted on the match ("… left early (3:12), not banned") and can be banned from its roster.
+  - Result line, e.g. "Import · 3 added · 2 matched to games already in History · 5 already in History · 4 not hosted by you (skipped) · 30 DS levels".
+- The replay summary now includes the host and the lobby name.
+
+### Changed
+- History lists matches by start time (newest first), and daily numbers follow start time, so imported older matches appear in the right place.
+
 ## 0.46.5 - 2026-12-02
 
 ### Fixed

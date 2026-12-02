@@ -152,6 +152,18 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
                 .size(18)
                 .text_size(13)
                 .on_toggle(Message::DailyMatchNumbers),
+            row![
+                action(
+                    if h.importing { "Importing…" } else { "Import replays…" },
+                    Message::ImportReplays,
+                    !h.importing,
+                ),
+                muted(if h.import_note.is_empty() {
+                    "Adds matches you hosted from a replay folder; duplicates are skipped."
+                } else {
+                    h.import_note.as_str()
+                }),
+            ].spacing(10).align_y(iced::Alignment::Center),
         ].spacing(8).width(Fill),
         container(scrollable(days).style(p::scrollbar).height(80)).width(380),
     ].spacing(18);
