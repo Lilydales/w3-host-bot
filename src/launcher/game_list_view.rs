@@ -15,6 +15,7 @@ use super::{
     palette as p,
     widgets::muted,
 };
+use ghost_reforged::joining::{JoinEvent, JoinTarget, Joiner, Place};
 use ghost_reforged::hosting::{
     GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, keyword_match, parse_detail, keywords, map_family, parse_wc3stats, similar,
 };
@@ -159,6 +160,38 @@ pub struct AlertSettings {
     pub enabled: bool,
     /// As typed: "ds, direct strike".
     pub keywords: String,
+    /// Join the first matching room automatically while not in a lobby or match.
+    pub auto_join: bool,
+}
+
+/// While auto-join is on, the list is checked this often.
+const AUTO_JOIN_REFRESH: Duration = Duration::from_secs(15);
+/// Pause after a join attempt ends before auto-join picks another room.
+const AUTO_JOIN_PAUSE: Duration = Duration::from_secs(5);
+
+/// The room auto-join takes: matches a keyword, has a free slot, was not tried
+/// before and is not your own. The fullest room wins (it starts soonest); ties go
+/// to the newest room.
+pub fn pick_room<'a>(
+    games: &'a [ListedGame],
+    keys: &[String],
+    tried: &HashSet<u64>,
+    own: &[&str],
+) -> Option<&'a ListedGame> {
+    if keys.is_empty() {
+        return None;
+    }
+    games
+        .iter()
+        .filter(|g| g.max_players > 0 && g.players < g.max_players && !g.name.trim().is_empty())
+        .filter(|g| !tried.contains(&g.id))
+        .filter(|g| !own.iter().any(|mine| !mine.is_empty() && (*mine == g.name || *mine == g.host)))
+        .filter(|g| keyword_match(g, keys).is_some())
+        .max_by(|a, b| {
+            a.players
+                .cmp(&b.players)
+                .then(b.uptime.unwrap_or(u64::MAX).cmp(&a.uptime.unwrap_or(u64::MAX)))
+        })
 }
 
 /// Remembers which rooms were already listed, so only new ones are announced.
@@ -228,6 +261,18 @@ pub struct GameListState {
     thumbs: std::collections::HashMap<u64, Option<iced::widget::image::Handle>>,
     /// Room details (`/gamelist/{id}`), fetched when a room is opened: when, result.
     details: std::collections::HashMap<u64, (Instant, Option<Result<GameDetail, String>>)>,
+    /// Watches the game and joins rooms (runs while auto-join is on or a join is going).
+    joiner: Option<Joiner>,
+    /// Where the game is, as reported by the joiner.
+    pub place: Place,
+    /// Join in progress: (room id, room name, started by auto-join).
+    pub attempt: Option<(u64, String, bool)>,
+    /// Rooms auto-join already tried (or you joined); never picked again this session.
+    tried: HashSet<u64>,
+    pub join_note: Option<String>,
+    next_auto: Option<Instant>,
+    /// Hosting is running (copied each poll; the details panel only sees this state).
+    pub hosting: bool,
 }
 
 impl GameListState {
@@ -251,13 +296,19 @@ impl GameListState {
         self.alert_error = result.err().map(|e| format!("Could not save room alerts: {e}"));
     }
 
+    pub fn joiner_active(&self) -> bool {
+        self.joiner.is_some()
+    }
+
     pub fn alert_keys(&self) -> Vec<String> {
         if self.alerts.enabled { keywords(&self.alerts.keywords) } else { Vec::new() }
     }
 
     /// How often to fetch now, if at all.
     fn interval(&self, tab_open: bool) -> Option<Duration> {
-        let base = (if tab_open {
+        let base = (if self.alerts.auto_join && !keywords(&self.alerts.keywords).is_empty() {
+            Some(AUTO_JOIN_REFRESH)
+        } else if tab_open {
             Some(TAB_REFRESH)
         } else if !self.alert_keys().is_empty() {
             Some(ALERT_REFRESH)
@@ -328,6 +379,8 @@ impl App {
 
     /// Called from the 3-second poll: fetch when the tab or room alerts need it.
     pub(super) fn game_list_poll(&mut self) -> Task<Message> {
+        self.sync_joiner();
+        self.maybe_auto_join();
         let icon = if self.game_tab_open() && !self.game_list.icon_tried {
             self.game_list.icon_tried = true;
             let cache = self.data_directory.join("cache");
@@ -406,6 +459,31 @@ impl App {
                 self.game_list.show_all = *all;
                 Some(Task::none())
             }
+            Message::AutoJoin(on) => {
+                if *on && self.worker.is_some() {
+                    self.game_list.join_note = Some("Stop hosting to use auto-join.".into());
+                    return Some(Task::none());
+                }
+                self.game_list.alerts.auto_join = *on;
+                self.game_list.next_auto = None;
+                let directory = self.data_directory.clone();
+                self.game_list.save(&directory);
+                self.log(if *on { "Auto-join on" } else { "Auto-join off" });
+                self.sync_joiner();
+                let fetch = if *on { self.start_game_list_fetch() } else { Task::none() };
+                Some(fetch)
+            }
+            Message::GameListJoin(id) => {
+                let id = *id;
+                if self.worker.is_some() {
+                    self.game_list.join_note = Some("Stop hosting to join a room.".into());
+                } else if self.game_list.attempt.is_none()
+                    && let Some(game) = self.game_list.games.iter().find(|g| g.id == id).cloned()
+                {
+                    self.start_join(&game, false, "");
+                }
+                Some(Task::none())
+            }
             Message::RoomAlerts(on) => {
                 self.game_list.alerts.enabled = *on;
                 // Rooms already open when alerts are turned on are never announced.
@@ -444,6 +522,7 @@ impl App {
                             self.log("Game list · wc3stats.com is reachable again");
                         }
                         self.announce_rooms(&found);
+                        self.maybe_auto_join();
                     }
                     Err(error) => {
                         if self.game_list.error.as_deref() != Some(error.as_str()) {
@@ -456,6 +535,133 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// Runs the joiner while auto-join is on or a join is in progress, never while hosting.
+    pub(super) fn sync_joiner(&mut self) {
+        self.game_list.hosting = self.worker.is_some();
+        let state = &mut self.game_list;
+        let want = self.worker.is_none() && (state.alerts.auto_join || state.attempt.is_some());
+        match (want, state.joiner.is_some()) {
+            (true, false) => match Joiner::start() {
+                Ok(joiner) => state.joiner = Some(joiner),
+                Err(error) => state.join_note = Some(error),
+            },
+            (false, true) => {
+                state.joiner = None;
+                state.attempt = None;
+                state.place = Place::default();
+            }
+            _ => {}
+        }
+    }
+
+    /// Hosting takes over the game: auto-join is switched off and any join stops.
+    pub(super) fn stop_joining_for_hosting(&mut self) {
+        let state = &mut self.game_list;
+        let was_on = state.alerts.auto_join;
+        state.alerts.auto_join = false;
+        state.joiner = None;
+        state.attempt = None;
+        state.place = Place::default();
+        state.join_note = None;
+        state.hosting = true;
+        if was_on {
+            let directory = self.data_directory.clone();
+            self.game_list.save(&directory);
+            self.log("Auto-join turned off: hosting started");
+        }
+    }
+
+    fn start_join(&mut self, game: &ListedGame, auto: bool, keyword: &str) {
+        let state = &mut self.game_list;
+        state.tried.insert(game.id);
+        state.attempt = Some((game.id, game.name.clone(), auto));
+        state.join_note = Some(format!("Joining \"{}\"…", game.name));
+        self.sync_joiner();
+        if let Some(joiner) = &self.game_list.joiner {
+            joiner.join(JoinTarget { id: game.id, room: game.name.clone() });
+        }
+        let detail = room_detail(game);
+        let line = if auto {
+            format!("Auto-join · joining \"{}\" · {detail} · matched \"{keyword}\"", game.name)
+        } else {
+            format!("Join · joining \"{}\" · {detail}", game.name)
+        };
+        self.log(&line);
+    }
+
+    /// Picks a room for auto-join when allowed: not hosting, not joining, not in a lobby or
+    /// match, and a short pause after the last attempt.
+    fn maybe_auto_join(&mut self) {
+        let state = &self.game_list;
+        if !state.alerts.auto_join
+            || self.worker.is_some()
+            || state.attempt.is_some()
+            || state.joiner.is_none()
+            || !matches!(state.place, Place::NoGame | Place::Menu)
+            || state.next_auto.is_some_and(|at| Instant::now() < at)
+        {
+            return;
+        }
+        let keys = keywords(&state.alerts.keywords);
+        let own_name = self.own_name.clone().unwrap_or_default();
+        let Some(game) = pick_room(&state.games, &keys, &state.tried, &[own_name.as_str()]).cloned() else {
+            return;
+        };
+        let keyword = keyword_match(&game, &keys).unwrap_or("").to_owned();
+        self.start_join(&game, true, &keyword);
+    }
+
+    /// Joiner events, every 250 ms while it runs.
+    pub(super) fn poll_joiner(&mut self) {
+        let mut events = Vec::new();
+        if let Some(joiner) = &self.game_list.joiner {
+            while let Some(event) = joiner.receive() {
+                events.push(event);
+                if events.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        for event in events {
+            match event {
+                JoinEvent::Place(place) => self.game_list.place = place,
+                JoinEvent::Status(text) => {
+                    self.log(&format!("Join · {text}"));
+                    self.game_list.join_note = Some(text);
+                }
+                JoinEvent::Joined { id, lobby } => {
+                    if self.game_list.attempt.as_ref().is_some_and(|a| a.0 == id) {
+                        self.game_list.attempt = None;
+                    }
+                    self.game_list.place = Place::Lobby(lobby.clone());
+                    self.game_list.join_note = Some(format!("In the lobby \"{lobby}\"."));
+                    self.game_list.next_auto = Some(Instant::now() + AUTO_JOIN_PAUSE);
+                    self.log_line(&format!("Joined \"{lobby}\""), true);
+                    self.sound(super::sounds::Sound::RoomAlert);
+                    super::tray::balloon("Joined a room", &lobby);
+                }
+                JoinEvent::Failed { id, reason, permanent } => {
+                    let Some((current, room, auto)) = self.game_list.attempt.clone() else { continue };
+                    if current != id {
+                        continue;
+                    }
+                    self.game_list.attempt = None;
+                    self.game_list.next_auto = Some(Instant::now() + AUTO_JOIN_PAUSE);
+                    self.game_list.join_note = Some(format!("Could not join \"{room}\": {reason}"));
+                    self.log_line(&format!("Join · could not join \"{room}\" · {reason}"), true);
+                    if permanent && auto && self.game_list.alerts.auto_join {
+                        self.game_list.alerts.auto_join = false;
+                        let directory = self.data_directory.clone();
+                        self.game_list.save(&directory);
+                        self.log("Auto-join turned off until this is fixed");
+                    }
+                }
+            }
+        }
+        self.sync_joiner();
+        self.maybe_auto_join();
     }
 
     /// Downloads a room's map picture once (https only).
@@ -627,7 +833,61 @@ fn room_row<'a>(
         .into()
 }
 
+/// One line about joining: what auto-join is waiting for, or how the last join went.
+fn join_status(app: &App) -> String {
+    let state = &app.game_list;
+    if app.worker.is_some() {
+        return if state.alerts.keywords.trim().is_empty() {
+            String::new()
+        } else {
+            "Auto-join and Join are off while hosting.".into()
+        };
+    }
+    if let Some((_, room, _)) = &state.attempt {
+        return state.join_note.clone().unwrap_or_else(|| format!("Joining \"{room}\"…"));
+    }
+    let place = match &state.place {
+        Place::Lobby(name) => Some(format!("In the lobby \"{name}\"; auto-join waits until you leave.")),
+        Place::InGame => Some("In a match; auto-join waits until you are back at the menu.".into()),
+        _ => None,
+    };
+    if state.alerts.auto_join {
+        if let Some(place) = place {
+            return place;
+        }
+        if keywords(&state.alerts.keywords).is_empty() {
+            return "Auto-join: type keywords first.".into();
+        }
+        let game = if state.place == Place::NoGame { " Warcraft III will be started when a room is found." } else { "" };
+        let last = state.join_note.as_deref().filter(|n| n.starts_with("Could not")).map(|n| format!(" Last: {n}")).unwrap_or_default();
+        return format!(
+            "Auto-join: watching for a matching room with a free slot (every {} s).{game}{last}",
+            AUTO_JOIN_REFRESH.as_secs()
+        );
+    }
+    state.join_note.clone().unwrap_or_default()
+}
+
 /// Opened room: picture (or icon), full names, slots and times.
+/// Whether the Join button works for this room, or why not.
+fn app_join_allowed(state: &GameListState, game: &ListedGame) -> Result<(), String> {
+    if state.hosting {
+        return Err("Stop hosting to join a room.".into());
+    }
+    if state.attempt.is_some() {
+        return Err("A join is in progress.".into());
+    }
+    match &state.place {
+        Place::Lobby(name) => return Err(format!("Leave \"{name}\" first.")),
+        Place::InGame => return Err("You are in a match.".into()),
+        _ => {}
+    }
+    if game.max_players > 0 && game.players >= game.max_players {
+        return Err("The room is full.".into());
+    }
+    Ok(())
+}
+
 fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) -> Element<'a, Message> {
     let picture: Element<'_, Message> = match state.thumbs.get(&game.id) {
         Some(Some(handle)) => iced::widget::image(handle.clone()).width(72).height(72).into(),
@@ -712,6 +972,15 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
             }
         }
     }
+    let joinable = app_join_allowed(state, game);
+    lines = lines.push(
+        row![
+            super::widgets::action("Join", Message::GameListJoin(game.id), joinable.is_ok()),
+            muted(joinable.err().unwrap_or_default()).size(11),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    );
     container(row![picture, lines].spacing(12).align_y(Alignment::Start))
         .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 8.0, left: 36.0 })
         .width(Fill)
@@ -789,20 +1058,33 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ALERT_REFRESH.as_secs()
         )
     };
-    let alerts = column![
+    let hosting = app.worker.is_some();
+    let auto = toggler(state.alerts.auto_join && !hosting)
+        .label("Auto-join")
+        .size(18)
+        .text_size(13);
+    // Off and locked while hosting: the hosting bot owns the game then.
+    let auto = if hosting { auto } else { auto.on_toggle(Message::AutoJoin) };
+    let join_line = join_status(app);
+    let mut alerts = column![
         row![
             toggler(state.alerts.enabled)
                 .label("Room alerts")
                 .size(18)
                 .text_size(13)
                 .on_toggle(Message::RoomAlerts),
+            auto,
             effects::skin(input, Frame::Input),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
         muted(alert_note).size(12),
+        muted("Keywords match the room name, map or host. Limit one with host:, room: or map: (e.g. host:MaulBot, map:direct strike).").size(11),
     ]
     .spacing(4);
+    if !join_line.is_empty() {
+        alerts = alerts.push(text(join_line).size(12).color(if state.attempt.is_some() { p::GOLD } else { p::MUTED }));
+    }
 
     let own = app.lobby.as_ref().map(|lobby| lobby.name.as_str());
     let mut shown: Vec<(&ListedGame, bool)> = if show_all {
@@ -860,6 +1142,57 @@ mod tests {
             thumbnail: None,
             official: false,
         }
+    }
+
+    #[test]
+    fn auto_join_picks_the_fullest_open_untried_matching_room() {
+        let keys = keywords("direct strike, host:maulbot");
+        let mut a = room(1, "ds a", Some(300));
+        a.players = 3;
+        let mut full = room(2, "ds full", Some(10));
+        full.players = 6;
+        let mut b = room(3, "ds b", Some(60));
+        b.players = 3;
+        let mut other = room(4, "Legion", Some(5));
+        other.map = "Legion TD".into();
+        other.players = 5;
+        let games = vec![a, full, b, other];
+        let none = HashSet::new();
+        // Full room skipped; a and b tie on players, the newer (b) wins; Legion does not match.
+        assert_eq!(pick_room(&games, &keys, &none, &[]).unwrap().id, 3);
+        let tried = HashSet::from([3]);
+        assert_eq!(pick_room(&games, &keys, &tried, &[]).unwrap().id, 1);
+        assert_eq!(pick_room(&games, &keys, &HashSet::from([1, 3]), &[]), None);
+        assert!(pick_room(&games, &keys, &none, &["ds b"]).is_some_and(|g| g.id == 1), "own room skipped");
+        assert!(pick_room(&games, &[], &none, &[]).is_none());
+        let mut bot = room(9, "Maul #13", Some(5));
+        bot.map = "Warcraft Maul".into();
+        bot.host = "MaulBot#2824".into();
+        assert_eq!(pick_room(&[bot], &keys, &none, &[]).unwrap().id, 9, "host: prefix");
+    }
+
+    #[test]
+    fn join_button_explains_why_it_is_off() {
+        let mut state = GameListState::default();
+        let open = room(1, "ds a", Some(5));
+        assert!(app_join_allowed(&state, &open).is_ok());
+        state.place = Place::Lobby("Mine".into());
+        assert!(app_join_allowed(&state, &open).unwrap_err().contains("Mine"));
+        state.place = Place::Menu;
+        state.hosting = true;
+        assert!(app_join_allowed(&state, &open).unwrap_err().contains("hosting"));
+        state.hosting = false;
+        let mut full = open.clone();
+        full.players = 6;
+        assert!(app_join_allowed(&state, &full).unwrap_err().contains("full"));
+        state.attempt = Some((1, "ds a".into(), false));
+        assert!(app_join_allowed(&state, &open).is_err());
+    }
+
+    #[test]
+    fn old_alert_files_load_with_auto_join_off() {
+        let old: AlertSettings = serde_json::from_str(r#"{"enabled":true,"keywords":"ds"}"#).unwrap();
+        assert!(old.enabled && !old.auto_join);
     }
 
     #[test]

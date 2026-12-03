@@ -27,6 +27,7 @@ Turn on **Play as host** (Options → Hosting) to take a player slot yourself; o
 | Lobby | Team 1 / Team 2 view on Direct Strike, player colours, lobby chat (read and send), the map's preview picture, kick and ban buttons |
 | Welcome | Your own welcome message, split into up to 3 chat messages, sent before auto-start (`#{playername}`, `#{level}`, `#{matches}`). Direct Strike maps only by default |
 | Game list | **Game list** tab next to Lobby chat: the custom game list from wc3stats.com (works with Warcraft III closed), with a count of rooms for your map (any version, and short names like "ds") |
+| Joining | **Join** button on a room, and **Auto-join**: joins the fullest matching room with a free slot while you are not in a lobby or match. Starts Warcraft III through Battle.net if needed. Off while hosting |
 | Room alerts | Type keywords (e.g. `ds, direct strike`) and get a Windows notification and sound when a **new** room matches. Rooms already open are never announced |
 | List refresh | Optional: when the lobby is quiet, close and reopen the last empty slot so the game lists it again. Never touches a player's slot |
 | Your seat | Direct Strike: keep the map default, pick a colour, or Random for each lobby |
@@ -72,6 +73,7 @@ Not verified or known limits:
 - Lobby chat ignores colour codes sent by the bot, so messages are plain text.
 - Whispers only reach Battle.net friends, so welcomes use lobby chat.
 - Warcraft III's own ban lasts for that lobby only; `bans.json` is the ban that carries over.
+- Joining uses the game's own "join by game name" command; it has been tested in unit tests only so far. Every answer from the game is shown in Recent activity.
 - The game list and room alerts depend on wc3stats.com. If it is down, the tab says so and keeps the last list.
 - W3Champions map links are internal, not a public API. If they change, the bot shows a warning.
 

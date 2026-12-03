@@ -7,6 +7,20 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.54.0 - 2026-12-04
+
+### Added
+- **Join a room** from the Game list: open a room and click **Join**. Warcraft III joins it by its room name (the game's own `JoinGameByGameName`, like typing the name in its join box). If Warcraft III is not running it is started through Battle.net first, like hosting, and left visible; once in the lobby the game is brought to the front.
+- **Auto-join** (Game list tab, next to Room alerts): uses the same keywords and joins the fullest matching room that still has a free slot (ties: the newest). Rooms already tried are not picked again this session, and your own room is skipped.
+  - Only while you are **not** in a lobby or a match: the bot watches the game and waits; after you leave it may join another matching room.
+  - The list is checked every 15 s while auto-join is on, also with the window in the tray and with Warcraft III closed.
+  - Switched off (and locked) while hosting; clicking Host turns it off. A problem that retrying cannot fix (signed out of Battle.net, unverified game build, two clients running) turns it off with the reason in Recent activity.
+- A join is only sent once the game has shown it is at a menu and online on Battle.net, and never from a lobby or match. The game's answers are reported: room not found, could not join (full/started), password needed, map download (waits up to 5 min) or no answer.
+- **Keyword prefixes** for alerts and auto-join: `host:MaulBot`, `room:fast`, `map:direct strike` look only in that field; plain keywords still match room name, map or host.
+
+### Not verified yet
+- The join payload (`gameName`, `gamePass`) comes from the game's own key table next to `JoinGameByGameName`; it has not been tried on a live client. If joining fails, the reason shown in Recent activity tells what the game answered.
+
 ## 0.53.0 - 2026-12-04
 
 ### Added

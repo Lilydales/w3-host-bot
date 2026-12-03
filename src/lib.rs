@@ -11,6 +11,7 @@ pub mod end_panel;
 pub mod game_control;
 pub mod engine;
 pub mod hosting;
+pub mod joining;
 pub mod protocol;
 pub mod protocol_log;
 pub mod recovery;

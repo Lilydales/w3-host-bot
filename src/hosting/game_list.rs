@@ -148,15 +148,29 @@ pub fn keywords(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where a keyword is looked for: "host:bob" only in the host, "room:fast" only in the
+/// room name, "map:legion" only in the map; no prefix = room name, map or host.
+fn keyword_fields<'a>(game: &'a ListedGame, key: &'a str) -> (Vec<&'a str>, &'a str) {
+    let all = vec![game.name.as_str(), game.map.as_str(), game.host.as_str()];
+    let Some((prefix, rest)) = key.split_once(':') else { return (all, key) };
+    match prefix.trim() {
+        "host" => (vec![game.host.as_str()], rest),
+        "room" | "name" => (vec![game.name.as_str()], rest),
+        "map" => (vec![game.map.as_str()], rest),
+        _ => (all, key),
+    }
+}
+
 /// The first keyword that matches the room name, map or host.
 /// A keyword of one short word (up to 3 letters, e.g. "ds") must be a whole word,
 /// so "ds" matches "ds mixx" and "[DS] 3v3" but not "Kids TD" or "Odds".
 /// Longer keywords match anywhere, ignoring spaces and symbols:
 /// "direct strike" matches "DirectStrike_v7" and "Direct Strike #12".
+/// Prefixes limit where to look: `host:`, `room:` (or `name:`), `map:`.
 pub fn keyword_match<'a>(game: &ListedGame, keys: &'a [String]) -> Option<&'a str> {
-    let fields = [game.name.as_str(), game.map.as_str(), game.host.as_str()];
     keys.iter()
         .find(|key| {
+            let (fields, key) = keyword_fields(game, key);
             let key_words = words(key);
             if key_words.is_empty() {
                 return false;
@@ -265,6 +279,21 @@ mod tests {
         assert_eq!(keyword_match(&by_host, &keywords("dshostbot")), Some("dshostbot"));
         assert_eq!(keyword_match(&game("ds", ""), &[]), None);
         assert_eq!(keywords(&"a,".repeat(50)).len(), 20);
+    }
+
+    #[test]
+    fn prefixes_limit_where_a_keyword_is_looked_for() {
+        let mut g = game("fast ds", "Legion TD 11");
+        g.host = "MaulBot#2824".into();
+        assert_eq!(keyword_match(&g, &keywords("host:maulbot")), Some("host:maulbot"));
+        assert_eq!(keyword_match(&g, &keywords("room:maulbot")), None);
+        assert_eq!(keyword_match(&g, &keywords("map:ds")), None);
+        assert_eq!(keyword_match(&g, &keywords("room:ds")), Some("room:ds"));
+        assert_eq!(keyword_match(&g, &keywords("name: fast")), Some("name: fast"));
+        assert_eq!(keyword_match(&g, &keywords("map:legion td")), Some("map:legion td"));
+        assert_eq!(keyword_match(&g, &keywords("host:")), None, "empty keyword matches nothing");
+        // An unknown prefix is part of the keyword.
+        assert_eq!(keyword_match(&g, &keywords("td:x")), None);
     }
 }
 

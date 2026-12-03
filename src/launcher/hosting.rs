@@ -68,6 +68,8 @@ impl App {
             seat: if p.player_host { p.seat } else { Default::default() },
             ..Config::default()
         };
+        // Hosting owns the game: stop joining first (auto-join is switched off).
+        self.stop_joining_for_hosting();
         self.worker = Some(Worker::start(config)?);
         self.hosting_since = Some(Instant::now());
         self.history.started_hosting();
@@ -104,6 +106,7 @@ impl App {
     }
 
     pub(super) fn poll_host(&mut self) {
+        self.poll_joiner();
         self.poll_replay();
         self.map_preview.poll();
         // Today's totals are shown on the Hosting status bar too.

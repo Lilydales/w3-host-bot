@@ -176,6 +176,10 @@ pub enum Message {
     GameListIcon(Result<super::game_list_view::Picture, String>),
     GameListThumb(u64, Result<super::game_list_view::Picture, String>),
     GameListDetail(u64, Result<ghost_reforged::hosting::GameDetail, String>),
+    /// Join the first room matching the keywords while not in a lobby or match.
+    AutoJoin(bool),
+    /// Join this room (wc3stats id) now.
+    GameListJoin(u64),
     ChatInput(String),
     ChatSend,
     PlaySounds(bool),
@@ -921,7 +925,9 @@ impl App {
             | Message::GameListToggle(_)
             | Message::GameListIcon(_)
             | Message::GameListThumb(..)
-            | Message::GameListDetail(..) => {}
+            | Message::GameListDetail(..)
+            | Message::AutoJoin(_)
+            | Message::GameListJoin(_) => {}
             Message::ChatInput(value) => {
                 self.chat_input = value.chars().filter(|c| !c.is_control()).take(240).collect();
             }
@@ -1133,6 +1139,7 @@ impl App {
             iced::time::every(Duration::from_secs(60)).map(|_| Message::CheckUpdates),
             iced::time::every(Duration::from_secs(15 * 60)).map(|_| Message::AutoCheckDsMap),
             if self.worker.is_some()
+                || self.game_list.joiner_active()
                 || (!self.hidden && self.preview.needs_poll())
                 || self.settings_due.is_some()
                 || self.replay_job.is_some()
