@@ -192,6 +192,8 @@ impl App {
                     }
                 }
                 Event::Finished(result) => {
+                    // A replay the stopped session did not read is picked up shortly.
+                    self.catch_up.soon();
                     if std::mem::take(&mut self.stop_after_match) {
                         self.updates.resume = false;
                     }

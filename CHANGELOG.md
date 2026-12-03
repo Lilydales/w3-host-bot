@@ -7,6 +7,17 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.56.0 - 2026-12-04
+
+### Added
+- **Replay catch-up**: a match's replay is no longer lost when the bot is stopped, updated or closed before reading it (or when every read failed). When the bot opens, 30 s after hosting stops and then every 10 minutes (up to 3 times per match per session), it looks for the replay of every match from the last 3 days that History recorded live but that has no replay yet.
+  - It looks in your chosen replay folder and every standard Warcraft III replay folder, with subfolders such as `Autosaved`, but only reads files saved within 8 hours after such a match started, so a large folder is not read each time.
+  - A replay is used only when you hosted it and its room name and start time (within 15 minutes) match the waiting match. It is then handled like a live read: early-leaver rule, Direct Strike levels, wc3stats upload (if on). The match notes "Replay read later · …", and Recent activity shows it highlighted.
+  - It never adds new matches (that stays with Import replays…), never touches a match marked "Replay ignored", and never reads a replay twice.
+
+### Note
+- Warcraft III overwrites `LastReplay.w3g` with every match. A replay can be caught up only while it still exists, so when more than one match passes unread, only the latest can be found unless Warcraft III also keeps replays (e.g. in `Autosaved`).
+
 ## 0.55.1 - 2026-12-04
 
 ### Fixed

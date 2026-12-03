@@ -798,7 +798,7 @@ impl App {
     }
 
     /// Sends the replay just read to wc3stats.com, once per replay (Options switch).
-    fn upload_replay(&mut self, files: &[String]) {
+    pub(super) fn upload_replay(&mut self, files: &[String]) {
         if !self.form.profile.upload_wc3stats {
             return;
         }

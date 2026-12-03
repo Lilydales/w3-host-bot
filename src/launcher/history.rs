@@ -112,6 +112,16 @@ pub(super) struct ReplayImport {
     pub note: String,
 }
 
+/// A match recorded live whose replay was never read (bot stopped, updated or closed
+/// before reading it, or every read failed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingReplay {
+    pub id: i64,
+    pub room: String,
+    /// Start time in seconds since 1970 (UTC).
+    pub started: u64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ImportOutcome {
     /// A new match was added.
@@ -292,6 +302,41 @@ impl History {
     }
 
     /// Every BattleTag recorded as "you" in History.
+    /// Matches from the last `days` days that still have no replay: recorded live (not
+    /// imported), finished or interrupted, never given a replay file, and not "Replay
+    /// ignored". The match being played now is left out.
+    pub fn pending_replays(&mut self, days: u64) -> Vec<PendingReplay> {
+        if self.db.is_none() {
+            return Vec::new();
+        }
+        let now = unix_now();
+        let (Ok(cutoff), Ok(now_stamp)) = (local_stamp(now.saturating_sub(days * 86_400)), local_stamp(now)) else {
+            return Vec::new();
+        };
+        // Local wall clock minus UTC, to turn stored local times back into UTC seconds.
+        let Some(offset) = stamp_seconds(&now_stamp).map(|local| local as i64 - now as i64) else {
+            return Vec::new();
+        };
+        let active = self.active.map_or_else(String::new, |id| format!(" AND m.id <> {id}"));
+        let sql = format!(
+            "SELECT m.id, m.room, m.started FROM matches m \
+             WHERE m.state NOT IN ('Imported', 'In progress') AND m.started >= {}{active} \
+             AND NOT EXISTS (SELECT 1 FROM replay_files f WHERE f.match_id = m.id) \
+             AND coalesce((SELECT note FROM replay_notes n WHERE n.match_id = m.id), '') NOT LIKE 'Replay ignored%' \
+             ORDER BY m.id",
+            literal(&cutoff)
+        );
+        self.sql(&sql)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let id = row.first()?.parse().ok()?;
+                let local = stamp_seconds(row.get(2)?)? as i64;
+                Some(PendingReplay { id, room: row.get(1)?.clone(), started: (local - offset).max(0) as u64 })
+            })
+            .collect()
+    }
+
     pub fn own_names(&mut self) -> Vec<String> {
         if self.db.is_none() {
             return Vec::new();
@@ -793,6 +838,29 @@ fn stamps_compare_across_days() {
     assert_eq!(b - a, 600);
     assert_eq!(stamp_seconds("2024-03-01 00:00:00").unwrap() - stamp_seconds("2024-02-28 00:00:00").unwrap(), 2 * 86_400);
     assert!(stamp_seconds("bad").is_none());
+}
+
+#[test]
+fn matches_without_a_replay_are_pending_until_one_is_attached() {
+    if !db::available_for_test() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(dir.path());
+    assert!(h.db.is_some(), "{}", h.error.as_deref().unwrap_or("History database did not open."));
+    h.started_hosting();
+    h.game_started("DS #1", "Direct Strike", &["Guest#42".into()], Some("Me#1"));
+    let first = h.active_match().unwrap();
+    assert!(h.pending_replays(3).is_empty(), "the match being played is not pending");
+    h.finish_match(Some(600), "Finished");
+    h.game_started("DS #2", "Direct Strike", &["Guest#43".into()], Some("Me#1"));
+    let second = h.active_match().unwrap();
+    h.finish_match(Some(600), "Finished");
+    h.note_replay(Some(second), &[], "Replay ignored");
+    let pending = h.pending_replays(3);
+    assert_eq!(pending.iter().map(|p| p.id).collect::<Vec<_>>(), [first], "ignored matches are left alone");
+    assert_eq!(pending[0].room, "DS #1");
+    assert!(pending[0].started.abs_diff(unix_now()) < 120, "start time is converted back to UTC");
+    h.note_replay(Some(first), &["C:/R/LastReplay.w3g|100|5".into()], "Replay read later");
+    assert!(h.pending_replays(3).is_empty());
 }
 
 #[test]

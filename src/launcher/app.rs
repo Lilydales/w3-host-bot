@@ -135,6 +135,8 @@ pub enum Message {
     ImportReplays,
     ImportFolderPicked(Result<Option<PathBuf>, String>),
     ImportScanned(Result<Vec<super::replay_import::Scanned>, String>),
+    /// Replays found for matches whose replay was never read.
+    CatchUpScanned(Result<Vec<super::replay_import::Scanned>, String>),
     EarlyLeaveRule(super::profile::EarlyLeaveRule),
     EarlyLeaveMinutes(u32),
     EndBufferMinutes(u32),
@@ -416,6 +418,7 @@ pub struct App {
     /// Chat lines that arrived while Recent activity was shown.
     pub(super) chat_unread: usize,
     pub(super) uploads: super::wc3stats_upload::Uploads,
+    pub(super) catch_up: super::replay_import::CatchUp,
     pub(super) game_list: super::game_list_view::GameListState,
     pub(super) sounds: super::sounds::Sounds,
     /// What the X button does: ask (default), or a remembered choice.
@@ -525,6 +528,7 @@ impl App {
             chat_input: String::new(),
             chat_unread: 0,
             uploads: Default::default(),
+            catch_up: Default::default(),
             game_list: super::game_list_view::GameListState::load(directory),
             sounds: super::sounds::Sounds::new(directory),
             close_choice: super::close_ui::load(directory),
@@ -1061,8 +1065,10 @@ impl App {
                 }
                 self.probing = true;
                 let game_list = self.game_list_poll();
+                let catch_up = self.catch_up_poll();
                 return Task::batch([
                     game_list,
+                    catch_up,
                     Task::perform(async { process::observe() }, Message::ProcessObserved),
                     Task::perform(
                         async { ghost_reforged::battlenet::state() },
