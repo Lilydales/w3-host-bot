@@ -183,6 +183,8 @@ pub enum Message {
     ChatInput(String),
     ChatSend,
     PlaySounds(bool),
+    /// Options: upload match replays to wc3stats.com.
+    UploadWc3stats(bool),
     DailyMatchNumbers(bool),
     /// Close dialog (X button): minimise to tray, quit, or cancel.
     CloseToTray,
@@ -413,6 +415,7 @@ pub struct App {
     pub(super) chat_input: String,
     /// Chat lines that arrived while Recent activity was shown.
     pub(super) chat_unread: usize,
+    pub(super) uploads: super::wc3stats_upload::Uploads,
     pub(super) game_list: super::game_list_view::GameListState,
     pub(super) sounds: super::sounds::Sounds,
     /// What the X button does: ask (default), or a remembered choice.
@@ -448,6 +451,7 @@ impl App {
         history.refresh_days();
         history.refresh_together();
         history.refresh_levels();
+        history.refresh_errors();
         let mut app = Self {
             updates: Default::default(),
             data_directory: directory.to_owned(),
@@ -520,6 +524,7 @@ impl App {
             chat_lines: VecDeque::new(),
             chat_input: String::new(),
             chat_unread: 0,
+            uploads: Default::default(),
             game_list: super::game_list_view::GameListState::load(directory),
             sounds: super::sounds::Sounds::new(directory),
             close_choice: super::close_ui::load(directory),
@@ -553,6 +558,12 @@ impl App {
     pub(super) fn sound(&mut self, sound: super::sounds::Sound) {
         let enabled = self.form.profile.play_sounds;
         self.sounds.play(sound, enabled);
+    }
+
+    /// Logs a problem and keeps it in History's Errors list.
+    pub(super) fn record_error(&mut self, source: &str, message: &str) {
+        self.log_line(&format!("{source} · {message}"), true);
+        self.history.record_error(source, message);
     }
 
     pub(super) fn log(&mut self, line: &str) {
@@ -955,6 +966,10 @@ impl App {
                 self.form.profile.play_sounds = value;
                 let _ = self.save();
             }
+            Message::UploadWc3stats(value) => {
+                self.form.profile.upload_wc3stats = value;
+                let _ = self.save();
+            }
             Message::OpenSoundsFolder => {
                 let folder = super::sounds::folder(&self.data_directory);
                 super::sounds::prepare(&self.data_directory);
@@ -1140,6 +1155,7 @@ impl App {
             iced::time::every(Duration::from_secs(15 * 60)).map(|_| Message::AutoCheckDsMap),
             if self.worker.is_some()
                 || self.game_list.joiner_active()
+                || self.uploads.busy()
                 || (!self.hidden && self.preview.needs_poll())
                 || self.settings_due.is_some()
                 || self.replay_job.is_some()

@@ -526,7 +526,7 @@ impl App {
                     }
                     Err(error) => {
                         if self.game_list.error.as_deref() != Some(error.as_str()) {
-                            self.log(&format!("Game list · {error}"));
+                            self.record_error("Game list", error);
                         }
                         self.game_list.error = Some(error.clone());
                     }
@@ -650,7 +650,7 @@ impl App {
                     self.game_list.attempt = None;
                     self.game_list.next_auto = Some(Instant::now() + AUTO_JOIN_PAUSE);
                     self.game_list.join_note = Some(format!("Could not join \"{room}\": {reason}"));
-                    self.log_line(&format!("Join · could not join \"{room}\" · {reason}"), true);
+                    self.record_error("Join", &format!("could not join \"{room}\": {reason}"));
                     if permanent && auto && self.game_list.alerts.auto_join {
                         self.game_list.alerts.auto_join = false;
                         let directory = self.data_directory.clone();

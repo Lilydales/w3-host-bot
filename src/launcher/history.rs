@@ -81,6 +81,15 @@ pub(super) struct Player {
     pub early_reason: String,
     pub banned: bool,
 }
+pub(super) struct ErrorRow {
+    pub at: String,
+    pub source: String,
+    pub message: String,
+}
+
+/// Errors kept in the database; older ones are removed.
+const KEEP_ERRORS: u32 = 2000;
+
 pub(super) struct Day {
     pub date: String,
     pub hosting: u64,
@@ -155,6 +164,10 @@ pub(super) struct History {
     together: std::collections::HashMap<String, (u64, String)>,
     /// Direct Strike level from each player's latest replay save: lower-case name → level.
     levels: std::collections::HashMap<String, u32>,
+    /// History page shows the Errors list instead of a match roster.
+    pub show_errors: bool,
+    pub errors: Vec<ErrorRow>,
+    pub error_count: u64,
 }
 
 impl History {
@@ -441,6 +454,70 @@ impl History {
     }
 
     /// The local date changed since `today` was last set (e.g. the bot ran past midnight).
+    /// Saves a problem to the Errors table (time, where it happened, what went wrong).
+    pub fn record_error(&mut self, source: &str, message: &str) {
+        if self.db.is_none() || message.trim().is_empty() {
+            return;
+        }
+        let at = local_stamp(unix_now()).unwrap_or_default();
+        let message: String = message.trim().chars().take(1000).collect();
+        let sql = format!(
+            "INSERT INTO errors(at,source,message) VALUES ({},{},{}); \
+             DELETE FROM errors WHERE id <= (SELECT max(id) - {KEEP_ERRORS} FROM errors);",
+            literal(&at), literal(source), literal(&message)
+        );
+        if self.sql(&sql).is_some() {
+            self.error_count = self.error_count.saturating_add(1);
+            if self.show_errors {
+                self.refresh_errors();
+            }
+        }
+    }
+
+    /// Newest 300 errors, and the total kept.
+    pub fn refresh_errors(&mut self) {
+        if self.db.is_none() {
+            return;
+        }
+        if let Some(rows) = self.sql("SELECT count(*) FROM errors") {
+            self.error_count = rows.first().and_then(|r| r.first()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        }
+        if let Some(rows) = self.sql("SELECT at, source, message FROM errors ORDER BY id DESC LIMIT 300") {
+            self.errors = rows
+                .into_iter()
+                .filter(|r| r.len() == 3)
+                .map(|r| ErrorRow { at: r[0].clone(), source: r[1].clone(), message: r[2].clone() })
+                .collect();
+        }
+    }
+
+    pub fn clear_errors(&mut self) {
+        if self.sql("DELETE FROM errors").is_some() {
+            self.errors.clear();
+            self.error_count = 0;
+        }
+    }
+
+    /// True when this replay was already sent to wc3stats.com.
+    pub fn uploaded(&mut self, key: &str) -> bool {
+        self.db.is_some()
+            && self
+                .sql(&format!("SELECT 1 FROM wc3stats_uploads WHERE file={} LIMIT 1", literal(key)))
+                .is_some_and(|rows| !rows.is_empty())
+    }
+
+    pub fn note_upload(&mut self, key: &str, replay_id: Option<u64>) {
+        if self.db.is_none() {
+            return;
+        }
+        let at = local_stamp(unix_now()).unwrap_or_default();
+        let id = replay_id.map_or_else(|| "NULL".to_owned(), |id| id.to_string());
+        self.sql(&format!(
+            "INSERT OR REPLACE INTO wc3stats_uploads VALUES ({},{id},{})",
+            literal(key), literal(&at)
+        ));
+    }
+
     pub fn day_changed(&self) -> bool {
         self.db.is_some()
             && local_day(unix_now()).is_ok_and(|day| self.today.as_deref() != Some(day.as_str()))
@@ -716,4 +793,28 @@ fn stamps_compare_across_days() {
     assert_eq!(b - a, 600);
     assert_eq!(stamp_seconds("2024-03-01 00:00:00").unwrap() - stamp_seconds("2024-02-28 00:00:00").unwrap(), 2 * 86_400);
     assert!(stamp_seconds("bad").is_none());
+}
+
+#[test]
+fn errors_and_uploads_are_kept_and_cleared() {
+    if !db::available_for_test() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(dir.path());
+    assert!(h.db.is_some(), "{}", h.error.as_deref().unwrap_or("History database did not open."));
+    h.record_error("Replay", "the file could not be read ('quoted' \"text\")");
+    h.record_error("wc3stats upload", "wc3stats refused the replay (HTTP 400)");
+    h.record_error("Join", "   ");
+    assert!(h.error.is_none(), "{:?}", h.error);
+    drop(h);
+    let mut h = History::open(dir.path());
+    h.refresh_errors();
+    assert_eq!(h.error_count, 2);
+    assert_eq!(h.errors[0].source, "wc3stats upload", "newest first");
+    assert!(h.errors[1].message.contains("'quoted' \"text\""));
+    h.clear_errors();
+    h.refresh_errors();
+    assert_eq!((h.error_count, h.errors.len()), (0, 0));
+    assert!(!h.uploaded("sha256:ab"));
+    h.note_upload("sha256:ab", Some(91584));
+    assert!(h.uploaded("sha256:ab"));
 }

@@ -92,6 +92,9 @@ pub struct Profile {
     /// Play the optional .wav cues from the sounds folder.
     #[serde(default = "private_by_default")]
     pub play_sounds: bool,
+    /// Upload the replay of each match you host to wc3stats.com (public).
+    #[serde(default = "private_by_default")]
+    pub upload_wc3stats: bool,
 }
 
 pub const MAX_EARLY_LEAVE_MINUTES: u32 = 30;
@@ -217,6 +220,7 @@ impl Default for Profile {
             exit_game_on_stop: false,
             seat: Default::default(),
             play_sounds: true,
+            upload_wc3stats: true,
         }
     }
 }

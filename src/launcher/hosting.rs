@@ -107,6 +107,7 @@ impl App {
 
     pub(super) fn poll_host(&mut self) {
         self.poll_joiner();
+        self.poll_uploads();
         self.poll_replay();
         self.map_preview.poll();
         // Today's totals are shown on the Hosting status bar too.
@@ -214,7 +215,7 @@ impl App {
                         "Stopped with an error".to_string()
                     };
                     if let Err(error) = &result {
-                        self.log(error);
+                        self.record_error("Hosting", error);
                     }
                     let done = if explained {
                         self.hosting_status.clone()

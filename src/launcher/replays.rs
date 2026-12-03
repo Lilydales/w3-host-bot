@@ -695,7 +695,7 @@ impl App {
                     self.replay_missing = missing;
                     self.replay_status = Some((format!("Replay not read: {reason}"), true));
                     self.history.note_replay(history_match, &[], &format!("Replay not read: {reason}"));
-                    self.log(&format!("Replay · {reason}"));
+                    self.record_error("Replay", &reason);
                 }
                 self.history_changed();
                 return;
@@ -757,7 +757,7 @@ impl App {
                     banned.push(name);
                 }
                 Ok(false) => {},
-                Err(error) => self.log(&format!("Replay · {name} could not be banned: {error}")),
+                Err(error) => self.record_error("Ban", &format!("{name} could not be banned: {error}")),
             }
         }
         if let Some(game) = &mut self.last_game {
@@ -794,6 +794,39 @@ impl App {
         self.history.note_replay(history_match, &files, &note);
         self.replay_status = Some((status, false));
         self.history_changed();
+        self.upload_replay(&files);
+    }
+
+    /// Sends the replay just read to wc3stats.com, once per replay (Options switch).
+    fn upload_replay(&mut self, files: &[String]) {
+        if !self.form.profile.upload_wc3stats {
+            return;
+        }
+        let Some(path) = files.first().and_then(|f| f.split('|').next()).filter(|p| !p.is_empty()) else {
+            return;
+        };
+        // Contents key when known, so a renamed copy is not sent again.
+        let key = files.iter().find(|f| f.starts_with("sha256:")).or(files.first()).cloned().unwrap_or_default();
+        if key.is_empty() || self.history.uploaded(&key) {
+            return;
+        }
+        self.uploads.start(key, Path::new(path).to_owned());
+    }
+
+    /// Finished wc3stats uploads (polled with the other hosting work).
+    pub(super) fn poll_uploads(&mut self) {
+        while let Some((key, name, result)) = self.uploads.poll() {
+            match result {
+                Ok(id) => {
+                    self.history.note_upload(&key, id);
+                    self.log(&match id {
+                        Some(id) => format!("wc3stats · {name} uploaded · replay #{id}"),
+                        None => format!("wc3stats · {name} uploaded"),
+                    });
+                }
+                Err(reason) => self.record_error("wc3stats upload", &format!("{name}: {reason}")),
+            }
+        }
     }
 
     pub(super) fn replay_message(&mut self, message: &Message) -> Option<iced::Task<Message>> {

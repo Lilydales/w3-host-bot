@@ -45,6 +45,7 @@ mod ui_tests;
 mod update_ui;
 mod updates;
 mod view;
+mod wc3stats_upload;
 mod widgets;
 
 use clap::Parser;

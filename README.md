@@ -28,6 +28,8 @@ Turn on **Play as host** (Options → Hosting) to take a player slot yourself; o
 | Welcome | Your own welcome message, split into up to 3 chat messages, sent before auto-start (`#{playername}`, `#{level}`, `#{matches}`). Direct Strike maps only by default |
 | Game list | **Game list** tab next to Lobby chat: the custom game list from wc3stats.com (works with Warcraft III closed), with a count of rooms for your map (any version, and short names like "ds") |
 | Joining | **Join** button on a room, and **Auto-join**: joins the fullest matching room with a free slot while you are not in a lobby or match. Starts Warcraft III through Battle.net if needed. Off while hosting |
+| wc3stats upload | On by default (**Options → App**): after the bot reads a match replay it uploads it once to wc3stats.com (public game page, map leaderboard, player profiles) |
+| Errors | **History → Errors**: problems kept in the History database (replay not read, upload refused, join failed, game list unreachable, hosting stopped with an error) |
 | Room alerts | Type keywords (e.g. `ds, direct strike`) and get a Windows notification and sound when a **new** room matches. Rooms already open are never announced |
 | List refresh | Optional: when the lobby is quiet, close and reopen the last empty slot so the game lists it again. Never touches a player's slot |
 | Your seat | Direct Strike: keep the map default, pick a colour, or Random for each lobby |

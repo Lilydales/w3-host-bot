@@ -7,6 +7,15 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.55.0 - 2026-12-04
+
+### Added
+- **Upload replays to wc3stats.com** (Options → App, **on** by default): after the bot reads the replay of a match you hosted, it is sent once to `https://api.wc3stats.com/upload`. wc3stats adds the game, its players, stats and chat log to its public site (game page, map leaderboard, player profiles). Each replay is sent only once (remembered by its contents in the new `wc3stats_uploads` table), "Read again" does not send it twice, and imported replays are not sent. The result is shown in Recent activity ("wc3stats · LastReplay.w3g uploaded · replay #91584").
+- **Errors list** (History → **Errors (n)**): problems are now kept in the History database (new `errors` table: time, source, message; newest 2000 kept) and listed newest first, with **Clear errors**. Recorded so far: replay not read (final attempt), wc3stats upload refused or unreachable, join failed, game list unreachable, early-leaver ban not saved, hosting stopped with an error.
+
+### Not verified yet
+- The upload's form field name is not documented; the replay is sent as `file`. If wc3stats refuses it, its answer is listed under History → Errors.
+
 ## 0.54.2 - 2026-12-04
 
 ### Fixed

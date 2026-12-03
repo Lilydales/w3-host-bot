@@ -42,3 +42,16 @@ CREATE TABLE IF NOT EXISTS replay_notes (
     match_id INTEGER PRIMARY KEY,
     note TEXT NOT NULL
 );
+-- Problems worth keeping (replay not read, upload refused, join failed …), newest last.
+CREATE TABLE IF NOT EXISTS errors (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+-- Replays sent to wc3stats.com (by replay key), so one is never sent twice.
+CREATE TABLE IF NOT EXISTS wc3stats_uploads (
+    file TEXT PRIMARY KEY,
+    replay_id INTEGER,
+    at TEXT NOT NULL
+);

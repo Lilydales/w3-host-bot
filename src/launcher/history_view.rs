@@ -12,12 +12,16 @@ pub enum HistoryAction {
     Reason(String),
     Confirm,
     Cancel,
+    /// Show the Errors list (true) or the match roster (false).
+    Errors(bool),
+    ClearErrors,
 }
 
 fn msg(action: HistoryAction) -> Message { Message::History(action) }
 
 impl App {
     pub(super) fn refresh_history(&mut self) {
+        self.history.refresh_errors();
         self.history.refresh_days();
         self.history.refresh_games();
         self.refresh_history_players();
@@ -71,6 +75,13 @@ impl App {
                     self.history.notice.clear();
                 }
             }
+            HistoryAction::Errors(show) => {
+                self.history.show_errors = show;
+                if show {
+                    self.history.refresh_errors();
+                }
+            }
+            HistoryAction::ClearErrors => self.history.clear_errors(),
             HistoryAction::Reason(reason) => self.history.ban_reason = reason.chars().take(160).collect(),
             HistoryAction::Cancel => self.history.pending_ban = None,
             HistoryAction::Confirm => {
@@ -158,6 +169,18 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
                     Message::ImportReplays,
                     !h.importing,
                 ),
+                iced::widget::button(
+                    text(if h.show_errors {
+                        "Matches".to_owned()
+                    } else {
+                        format!("Errors ({})", h.error_count)
+                    })
+                    .size(14)
+                    .color(if h.error_count > 0 && !h.show_errors { p::ERROR } else { p::GOLD }),
+                )
+                .padding([0, 4])
+                .style(p::inset)
+                .on_press(msg(HistoryAction::Errors(!h.show_errors))),
                 muted(if h.import_note.is_empty() {
                     "Adds matches you hosted from a replay folder; duplicates are skipped."
                 } else {
@@ -231,10 +254,32 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
         }
         players = players.push(entry);
     }
-    let mut right = column![
-        header("Roster", format!("{} players", h.players.len())),
-        scrollable(players).style(p::scrollbar).height(Fill),
-    ].spacing(8).height(Fill).width(Length::FillPortion(3));
+    let mut right = if h.show_errors {
+        let mut list = column![].spacing(6);
+        if h.errors.is_empty() {
+            list = list.push(muted("No errors recorded. Problems such as a replay that could not be read, \
+                a refused wc3stats upload or a failed join are kept here."));
+        }
+        for error in &h.errors {
+            list = list.push(column![
+                row![
+                    muted(error.at.get(..16).unwrap_or(error.at.as_str())).size(12).width(120),
+                    text(error.source.clone()).size(12).color(p::GOLD),
+                ].spacing(8),
+                text(error.message.clone()).size(13).color(p::TEXT),
+            ].spacing(1));
+        }
+        column![
+            header("Errors", format!("{} kept (newest first, up to 2000)", h.error_count)),
+            scrollable(list).style(p::scrollbar).height(Fill),
+            action("Clear errors", msg(HistoryAction::ClearErrors), h.error_count > 0),
+        ].spacing(8).height(Fill).width(Length::FillPortion(3))
+    } else {
+        column![
+            header("Roster", format!("{} players", h.players.len())),
+            scrollable(players).style(p::scrollbar).height(Fill),
+        ].spacing(8).height(Fill).width(Length::FillPortion(3))
+    };
     if let Some(name) = &h.pending_ban {
         right = right.push(
             container(column![

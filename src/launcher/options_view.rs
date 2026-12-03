@@ -403,6 +403,18 @@ fn app_section(app: &App) -> Element<'_, Message> {
                 .join(" · ")
         )),
         super::widgets::action("Open sounds folder", Message::OpenSoundsFolder, true),
+        rule::horizontal(1),
+        section_title("wc3stats.com", "Public Warcraft III stats site (game pages, map leaderboards, player profiles)."),
+        toggler(profile.upload_wc3stats)
+            .label("Upload the replay of each match I host to wc3stats.com")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::UploadWc3stats),
+        muted(
+            "After the bot reads a match's replay it is sent once to wc3stats.com, which adds the game, \
+             its players, stats and chat log to its public site. Imported replays are not sent. \
+             Problems are listed under History → Errors."
+        ),
     ]
     .spacing(14)
     .into()
