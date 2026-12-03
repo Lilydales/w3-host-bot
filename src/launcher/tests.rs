@@ -191,6 +191,7 @@ fn hosting_settings_survive_profile_selection_and_restart() {
     let _ = app.update(Message::RequireFull(true));
     let _ = app.update(Message::Edit(Field::RehostDelay, "45".into()));
     let _ = app.update(Message::Edit(Field::EmptyRefresh, "600".into()));
+    let _ = app.update(Message::Edit(Field::ListRefresh, "90".into()));
     let _ = app.update(Message::NewProfile);
     let _ = app.update(Message::SelectProfile(0));
     assert_eq!(app.form.profile.speed, GameSpeed::Slow);
@@ -199,6 +200,7 @@ fn hosting_settings_survive_profile_selection_and_restart() {
     drop(app);
     let app = App::new(directory.path(), None);
     assert_eq!(app.form.empty_refresh, "600");
+    assert_eq!(app.form.list_refresh, "90");
     assert_eq!(app.form.profile.speed, GameSpeed::Slow);
 }
 
@@ -210,6 +212,7 @@ fn old_profiles_load_new_settings_without_changing_saved_values() {
         "require_full",
         "rehost_delay_seconds",
         "empty_rehost_seconds",
+        "list_refresh_seconds",
     ] {
         value.as_object_mut().unwrap().remove(key);
     }
@@ -218,6 +221,7 @@ fn old_profiles_load_new_settings_without_changing_saved_values() {
     assert_eq!(profile.next_number, 19);
     assert_eq!(profile.rehost_delay_seconds, 15);
     assert_eq!(profile.empty_rehost_seconds, 0);
+    assert_eq!(profile.list_refresh_seconds, 0);
 }
 
 #[test]

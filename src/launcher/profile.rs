@@ -38,6 +38,9 @@ pub struct Profile {
     pub rehost_delay_seconds: u64,
     #[serde(default)]
     pub empty_rehost_seconds: u64,
+    /// Close and reopen an empty slot this often so the lobby is re-listed (0 = off).
+    #[serde(default)]
+    pub list_refresh_seconds: u64,
     #[serde(default)]
     pub player_host: bool,
     /// Observer slots kept open in player-host lobbies (0..=12).
@@ -196,6 +199,7 @@ impl Default for Profile {
             chat_color: Default::default(),
             rehost_delay_seconds: rehost_delay(),
             empty_rehost_seconds: 0,
+            list_refresh_seconds: 0,
             player_host: false,
             observer_slots: 0,
             ds_patch_version: ds_patch(),
@@ -251,6 +255,7 @@ impl Profile {
             rehost: self.rehosts(),
             rehost_delay: self.rehost_delay_seconds,
             empty_refresh: self.empty_rehost_seconds,
+            list_refresh: self.list_refresh_seconds,
             commands: self.commands.clone(),
             welcome: self.effective_welcome(),
             min_ds_level: self.min_ds_level,
@@ -297,6 +302,9 @@ impl Profile {
                 "Rehost delay must be 5–3600 seconds; empty lobby refresh must be 0–86400 seconds."
                     .into(),
             );
+        }
+        if !ghost_reforged::config::valid_list_refresh(self.list_refresh_seconds) {
+            return Err("List refresh must be 0 (off) or 30–3600 seconds.".into());
         }
         if let Some(map) = &self.map {
             let ext = map.extension().and_then(|s| s.to_str()).unwrap_or("");

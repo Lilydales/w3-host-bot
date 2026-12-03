@@ -97,7 +97,7 @@ impl KickRequest {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct RefreshGate {
     requested: bool,
     observed: bool,

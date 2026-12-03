@@ -252,6 +252,21 @@ fn hosting_section(app: &App) -> Element<'_, Message> {
         } else {
             "The bot leaves each started game and creates the next lobby after this delay."
         }),
+        row![
+            field(
+                "List refresh (s, 0 = off, min 30)",
+                &app.form.list_refresh,
+                Field::ListRefresh
+            ),
+            iced::widget::space().width(Fill),
+        ]
+        .spacing(12),
+        muted(
+            "Public lobbies only. When nobody has joined or left for this long, the bot closes \
+             the last empty slot and opens it again, so the lobby is listed again in the custom \
+             game list. Only empty slots are used, never a player's, and only while at least \
+             two slots are open."
+        ),
     ]
     .spacing(16)
     .into()

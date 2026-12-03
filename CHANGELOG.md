@@ -7,6 +7,19 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.50.0 - 2026-12-03
+
+### Added
+- **Game list tab** (Hosting page, next to Recent activity and Lobby chat): asks Warcraft III for its custom game list (`GetGameList`, the same request the bot already uses to check Battle.net) and shows it.
+  - Header: rooms for your selected map and their players, e.g. "Direct Strike: 3 rooms · 9 players · 41 listed". Matching ignores the version: a room counts if its map or room name has the map's words ("Direct Strike 6.6", "DirectStrike_v7", "DIRECT STRIKE #12") or the initials as a word ("ds mixx", "[DS] 3v3").
+  - **Show all** lists every game, matching rooms first in gold. Your own lobby is marked "(yours)".
+  - Refreshes every 20 s while the tab is open, and with **Refresh**. Only while hosting, with your lobby open or between games, never during a match.
+  - Room name, map and host are read from several likely field names; the first list received logs its real field names in Recent activity ("Game list · N games · fields: …").
+- **List refresh** (Options → Hosting, per profile, `0` = off, else 30–3600 s): the close/open-slot trick, done automatically so a quiet lobby is listed again.
+  - Only in public lobbies, after nobody has joined or left for the whole interval, and with no kick, slot edit or start in progress.
+  - Only an empty, open player slot is used, never a player, computer, observer or your own slot, and only when at least two player slots are open (the lobby never looks full and nothing auto-starts because of it). The highest-numbered open slot is used, away from where joiners land.
+  - A fresh roster is fetched before closing. The slot is reopened as soon as the game confirms it closed; the open is retried, and a slot left closed by a countdown or reconnect is reopened when the lobby is back. The first refresh per lobby and any problem are noted in Recent activity.
+
 ## 0.49.0 - 2026-12-03
 
 ### Added

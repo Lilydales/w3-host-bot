@@ -207,6 +207,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
                                 .height(Fill),
                         )
                         .push(chat_input(app)),
+                    SideTab::Games => panel.push(super::game_list_view::view(app)),
                 };
                 panel.into()
             },
@@ -1469,6 +1470,8 @@ fn side_tabs(app: &App) -> Element<'_, Message> {
         tab("Recent activity".into(), SideTab::Activity),
         muted("|"),
         tab(chat, SideTab::Chat),
+        muted("|"),
+        tab("Game list".into(), SideTab::Games),
         space().width(Fill),
         effects::hover(
             button(text("Open log ▸").size(14).color(p::GOLD))

@@ -46,6 +46,7 @@ impl App {
             require_full: p.require_full,
             rehost_delay_seconds: p.rehost_delay_seconds,
             empty_rehost_seconds: p.empty_rehost_seconds,
+            list_refresh_seconds: p.list_refresh_seconds,
             auto_start: true,
             commands: p.commands,
             stats_path: Some(self.data_directory.join("players.json")),
@@ -109,6 +110,12 @@ impl App {
         if self.history.checkpoint(false) {
             self.history.refresh_days();
         }
+        if self.side_tab == super::app::SideTab::Games
+            && self.worker.is_some()
+            && self.game_list.due()
+        {
+            self.request_game_list();
+        }
         if self.settings_due.is_some_and(|due| Instant::now() >= due) {
             self.settings_due = None;
             self.apply_settings();
@@ -144,6 +151,8 @@ impl App {
                     self.lobby = Some(lobby);
                 }
                 Event::LobbyCleared => self.lobby = None,
+                Event::GameList(games) => self.game_list.answered(games),
+                Event::GameListUnavailable(why) => self.game_list.note = Some(why),
                 Event::Kicked(name, reason) => {
                     self.sound(super::sounds::Sound::PlayerKicked);
                     self.record_kick(name, reason)
@@ -221,6 +230,14 @@ impl App {
                     break;
                 }
             }
+        }
+    }
+
+    /// Asks the hosting worker for the game's custom game list (Game list tab).
+    pub(super) fn request_game_list(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.send(Control::GameList);
+            self.game_list.asked();
         }
     }
 

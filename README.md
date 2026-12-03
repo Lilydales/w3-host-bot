@@ -26,6 +26,8 @@ Turn on **Play as host** (Options → Hosting) to take a player slot yourself; o
 |---|---|
 | Lobby | Team 1 / Team 2 view on Direct Strike, player colours, lobby chat (read and send), the map's preview picture, kick and ban buttons |
 | Welcome | Your own welcome message, split into up to 3 chat messages, sent before auto-start (`#{playername}`, `#{level}`, `#{matches}`). Direct Strike maps only by default |
+| Game list | **Game list** tab next to Lobby chat: the game's custom game list, with a count of rooms for your map (any version, and short names like "ds") |
+| List refresh | Optional: when the lobby is quiet, close and reopen the last empty slot so the game lists it again. Never touches a player's slot |
 | Your seat | Direct Strike: keep the map default, pick a colour, or Random for each lobby |
 | Direct Strike filter | Kick players below a W3Champions level or match count |
 | Early leavers | After each match the replay is read. The **first** player who left before the limit is banned automatically (reason "Left the game early (m:ss)") |
@@ -69,6 +71,7 @@ Not verified or known limits:
 - Lobby chat ignores colour codes sent by the bot, so messages are plain text.
 - Whispers only reach Battle.net friends, so welcomes use lobby chat.
 - Warcraft III's own ban lasts for that lobby only; `bans.json` is the ban that carries over.
+- The game list's room, map and host fields are read from likely names; the first list logs the real field names in Recent activity. The list may only arrive on some game screens.
 - W3Champions map links are internal, not a public API. If they change, the bot shows a warning.
 
 ## For developers

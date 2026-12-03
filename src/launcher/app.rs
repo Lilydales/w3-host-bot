@@ -29,6 +29,7 @@ pub enum Field {
     Players,
     RehostDelay,
     EmptyRefresh,
+    ListRefresh,
     Welcome,
     DsPatch,
     DsLevel,
@@ -161,8 +162,11 @@ pub enum Message {
     RefocusAfterLaunch(bool),
     /// Player mode, Direct Strike: where the host sits in each lobby.
     Seat(ghost_reforged::config::Seat),
-    /// Left column: Recent activity or Lobby chat.
+    /// Left column: Recent activity, Lobby chat or Game list.
     SideTab(SideTab),
+    GameListRefresh,
+    /// Game list: show every game, not only rooms for the selected map.
+    GameListAll(bool),
     ChatInput(String),
     ChatSend,
     PlaySounds(bool),
@@ -183,6 +187,8 @@ pub enum SideTab {
     #[default]
     Activity,
     Chat,
+    /// The game's custom game list.
+    Games,
 }
 
 /// One lobby chat line shown in the launcher.
@@ -211,6 +217,7 @@ pub struct Form {
     pub players: String,
     pub rehost_delay: String,
     pub empty_refresh: String,
+    pub list_refresh: String,
     pub min_ds_level: String,
     pub min_ds_matches: String,
 }
@@ -222,6 +229,7 @@ impl Form {
             players: profile.players.to_string(),
             rehost_delay: profile.rehost_delay_seconds.to_string(),
             empty_refresh: profile.empty_rehost_seconds.to_string(),
+            list_refresh: profile.list_refresh_seconds.to_string(),
             min_ds_level: profile.min_ds_level.to_string(),
             min_ds_matches: profile.min_ds_matches.to_string(),
             profile,
@@ -248,6 +256,11 @@ impl Form {
             .empty_refresh
             .parse()
             .map_err(|_| "Empty lobby refresh must be a whole number.")?;
+        p.list_refresh_seconds = self
+            .list_refresh
+            .trim()
+            .parse()
+            .map_err(|_| "List refresh must be a whole number (0 = off).")?;
         p.min_ds_level = self
             .min_ds_level
             .trim()
@@ -387,6 +400,7 @@ pub struct App {
     pub(super) chat_input: String,
     /// Chat lines that arrived while Recent activity was shown.
     pub(super) chat_unread: usize,
+    pub(super) game_list: super::game_list_view::GameListState,
     pub(super) sounds: super::sounds::Sounds,
     /// What the X button does: ask (default), or a remembered choice.
     pub(super) close_choice: super::close_ui::CloseChoice,
@@ -493,6 +507,7 @@ impl App {
             chat_lines: VecDeque::new(),
             chat_input: String::new(),
             chat_unread: 0,
+            game_list: Default::default(),
             sounds: super::sounds::Sounds::new(directory),
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
@@ -826,6 +841,7 @@ impl App {
                     Field::Players => self.form.players = value,
                     Field::RehostDelay => self.form.rehost_delay = value,
                     Field::EmptyRefresh => self.form.empty_refresh = value,
+                    Field::ListRefresh => self.form.list_refresh = value,
                     Field::Welcome => self.form.profile.welcome.message = value,
                     Field::DsPatch => self.form.profile.ds_patch_version = value,
                     Field::DsLevel => self.form.min_ds_level = value,
@@ -883,7 +899,12 @@ impl App {
                 if tab == SideTab::Chat {
                     self.chat_unread = 0;
                 }
+                if tab == SideTab::Games {
+                    self.request_game_list();
+                }
             }
+            Message::GameListRefresh => self.request_game_list(),
+            Message::GameListAll(all) => self.game_list.show_all = all,
             Message::ChatInput(value) => {
                 self.chat_input = value.chars().filter(|c| !c.is_control()).take(240).collect();
             }

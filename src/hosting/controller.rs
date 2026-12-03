@@ -76,6 +76,9 @@ pub(super) fn run(
     let mut ds = super::ds_check::DsCheck::default();
     let mut end_watch = super::end_watch::EndWatch::default();
     let mut seat = super::seat::SeatPicker::default();
+    let mut list_bump = super::list_bump::ListBump::default();
+    // The game list's field names are logged once, to confirm what the game sends.
+    let mut list_fields_logged = false;
     // The game often reports the same screen twice in a row; log each change once.
     let mut last_screen: Option<String> = None;
     let mut focused_game = false;
@@ -380,6 +383,55 @@ pub(super) fn run(
             if let Some(line) = line {
                 let _ = tx.send(Event::Activity(Activity::Command(line)));
             }
+            let (bump_commands, line) = list_bump.step(super::list_bump::Inputs {
+                interval: engine.config.list_refresh_seconds,
+                lobby: engine.owned_lobby(now),
+                lobby_phase: engine.phase == Phase::Lobby,
+                public: !engine.config.private_game,
+                roster: event
+                    .as_ref()
+                    .is_some_and(|e| e["messageType"] == "GameLobbySetup"),
+                idle: event.is_none()
+                    && manual_kick.idle()
+                    && slot_edit.idle()
+                    && kick_requested.is_none()
+                    && start_requested.is_none(),
+                ready: identity_ok,
+                now,
+            });
+            commands.extend(bump_commands);
+            if let Some(line) = line {
+                let _ = tx.send(Event::Activity(Activity::Command(line)));
+            }
+            if matches!(control, Some(Control::GameList)) {
+                if matches!(engine.phase, Phase::Lobby | Phase::Cooldown(_)) {
+                    commands.push(Command::empty("GetGameList"));
+                } else {
+                    let _ = tx.send(Event::GameListUnavailable(
+                        if engine.awaiting_session() {
+                            "Waiting for Battle.net…"
+                        } else {
+                            "Available while your lobby is open or between games."
+                        }
+                        .into(),
+                    ));
+                }
+            }
+            if let Some(event) = &event
+                && event["messageType"] == "GameList"
+                && let Some(games) = super::game_list::parse(&event["payload"])
+            {
+                if !list_fields_logged
+                    && let Some(fields) = super::game_list::field_names(&event["payload"])
+                {
+                    list_fields_logged = true;
+                    let _ = tx.send(Event::Activity(Activity::Command(format!(
+                        "Game list · {} games · fields: {fields}",
+                        games.len()
+                    ))));
+                }
+                let _ = tx.send(Event::GameList(games));
+            }
             commands.extend(observer_trim.next(
                 &engine,
                 now,
@@ -683,6 +735,7 @@ pub(super) fn run(
         manual_kick = Default::default();
         slot_edit = Default::default();
         observer_trim = Default::default();
+        list_bump.reconnected();
         ds.reset();
         last_welcome_sent = None;
         end_watch = Default::default();

@@ -13,6 +13,7 @@ mod desktop;
 mod effects;
 mod frame_art;
 mod game_controls;
+mod game_list_view;
 mod instance;
 mod close_ui;
 mod history;

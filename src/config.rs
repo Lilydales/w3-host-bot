@@ -53,6 +53,8 @@ pub struct Config {
     pub restart_on_load: bool,
     pub rehost_delay_seconds: u64,
     pub empty_rehost_seconds: u64,
+    /// Close and reopen an empty slot this often so the lobby is re-listed (0 = off).
+    pub list_refresh_seconds: u64,
     pub snapshot_interval_seconds: u64,
     pub stale_after_seconds: u64,
     pub command_timeout_seconds: u64,
@@ -200,6 +202,7 @@ impl Default for Config {
             restart_on_load: false,
             rehost_delay_seconds: 15,
             empty_rehost_seconds: 0,
+            list_refresh_seconds: 0,
             snapshot_interval_seconds: 2,
             stale_after_seconds: 8,
             command_timeout_seconds: 30,
@@ -219,6 +222,11 @@ impl Default for Config {
 /// Whether a map file is a Direct Strike map ("5335_Direct Strike 6.5.13f.w3x" and the
 /// like). Direct Strike-only features (ds-report lookups and filter, the end-panel exit,
 /// early-leave bans) stay off for every other map.
+/// List refresh: 0 (off) or 30 to 3600 seconds.
+pub fn valid_list_refresh(seconds: u64) -> bool {
+    seconds == 0 || (30..=3600).contains(&seconds)
+}
+
 pub fn is_direct_strike_map(path: &Path) -> bool {
     path.file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
@@ -304,6 +312,7 @@ impl Config {
             || !(10..=600).contains(&self.load_timeout_seconds)
             || self.stale_after_seconds > 300
             || self.empty_rehost_seconds > 86400
+            || !valid_list_refresh(self.list_refresh_seconds)
         {
             return invalid("timers outside supported bounds");
         }
