@@ -308,6 +308,34 @@ pub struct DetailSlot {
     pub team: String,
     /// Player name, or empty for an open/unknown slot.
     pub player: String,
+    /// "occupied", "open", "closed" … as wc3stats reports it (lower case).
+    pub status: String,
+    /// Player colour as "#RRGGBB", when given.
+    pub color: Option<String>,
+    pub race: String,
+    /// "Computer (normal)" style label for computer slots.
+    pub computer: Option<String>,
+    pub observer: bool,
+}
+
+impl DetailSlot {
+    fn plain(team: String, player: String) -> Self {
+        Self { team, player, status: String::new(), color: None, race: String::new(), computer: None, observer: false }
+    }
+
+    /// What to show for the slot: name, "Computer (hard)", "Open" or "Closed".
+    pub fn label(&self) -> String {
+        if !self.player.is_empty() {
+            return self.player.clone();
+        }
+        if let Some(computer) = &self.computer {
+            return computer.clone();
+        }
+        match self.status.as_str() {
+            "closed" => "Closed".into(),
+            _ => "Open".into(),
+        }
+    }
 }
 
 /// `GET /gamelist/{id}`: more about one room. Every field is optional, so a change on
@@ -325,6 +353,11 @@ pub struct GameDetail {
     pub thumbnail: Option<String>,
     pub created_at: String,
     pub last_seen_at: String,
+    /// When wc3stats last read the slot roster; empty = never (no roster).
+    pub roster_seen_at: String,
+    pub players: Option<u32>,
+    pub max_players: Option<u32>,
+    pub region: String,
     pub slots: Vec<DetailSlot>,
 }
 
@@ -402,15 +435,43 @@ pub fn parse_detail(bytes: &[u8]) -> Result<GameDetail, String> {
             let team = text_at(force, &["name"]);
             for key in ["slots", "players"] {
                 for slot in force[key].as_array().into_iter().flatten() {
-                    slots.push(DetailSlot { team: team.clone(), player: player_name(slot) });
+                    slots.push(DetailSlot::plain(team.clone(), player_name(slot)));
                 }
             }
         }
     }
     if slots.is_empty() {
+        // Documented format: flat slots with team/teamName, colorHex, race, status,
+        // isComputer/computerType, isObserver and player {battleTag, …} or null.
         for key in ["slots", "players"] {
             for slot in body[key].as_array().into_iter().flatten() {
-                slots.push(DetailSlot { team: text_at(slot, &["team"]), player: player_name(slot) });
+                let observer = slot["isObserver"].as_bool().unwrap_or(false);
+                let mut team = text_at(slot, &["teamName"]);
+                if team.is_empty() {
+                    team = match &slot["team"] {
+                        serde_json::Value::Number(n) => format!("Team {}", n.as_u64().map_or(0, |t| t + 1)),
+                        other => other.as_str().unwrap_or("").trim().to_owned(),
+                    };
+                }
+                if observer {
+                    team = "Observers".into();
+                }
+                let computer = slot["isComputer"].as_bool().unwrap_or(false).then(|| {
+                    let level = text_at(slot, &["computerType"]);
+                    if level.is_empty() { "Computer".to_owned() } else { format!("Computer ({level})") }
+                });
+                let color = Some(text_at(slot, &["colorHex"])).filter(|c| {
+                    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit())
+                });
+                slots.push(DetailSlot {
+                    team,
+                    player: player_name(slot),
+                    status: text_at(slot, &["status"]).to_lowercase(),
+                    color,
+                    race: text_at(slot, &["race"]),
+                    computer,
+                    observer,
+                });
             }
         }
     }
@@ -426,6 +487,10 @@ pub fn parse_detail(bytes: &[u8]) -> Result<GameDetail, String> {
         thumbnail: map["thumbnail"].as_str().filter(|u| u.starts_with("https://")).map(str::to_owned),
         created_at: short_time(&text_at(body, &["createdAt"])),
         last_seen_at: short_time(&text_at(body, &["lastObservedAt"])),
+        roster_seen_at: short_time(&text_at(body, &["rosterObservedAt"])),
+        players: body["numPlayers"].as_u64().map(|n| n.min(64) as u32),
+        max_players: body["numSlots"].as_u64().map(|n| n.min(64) as u32),
+        region: text_at(body, &["region"]).to_uppercase(),
         slots,
     })
 }
@@ -457,20 +522,54 @@ mod detail_tests {
     }
 
     #[test]
+    fn reads_the_documented_slot_roster() {
+        // From https://wc3stats.com/assets/docs/api.txt (GET /gamelist/{id}).
+        let bytes = br##"{"status":"OK","code":200,"body":{"id":4182,"name":"LoE Lords of Europe",
+          "numPlayers":2,"numSlots":12,"region":"eu","rosterObservedAt":"2026-08-06T18:45:02+00:00",
+          "slots":[
+            {"color":"red","colorHex":"#FF0303","computerType":null,"handicap":100,"isComputer":false,
+             "isObserver":false,"player":{"battleTag":"Anders#1234","clan":null,"discriminator":1234,
+             "name":"Anders","portraitId":"p068"},"race":"human","status":"occupied","team":0,
+             "teamName":"Westfall Alliance"},
+            {"color":"blue","colorHex":"#0042FF","computerType":null,"handicap":100,"isComputer":false,
+             "isObserver":false,"player":null,"race":"orc","status":"open","team":1},
+            {"colorHex":"bad","isComputer":true,"computerType":"hard","player":null,"status":"occupied","team":1},
+            {"isObserver":true,"player":{"battleTag":"Obs#9"},"status":"occupied","team":24},
+            {"player":null,"status":"closed","team":1}
+          ]}}"##;
+        let d = parse_detail(bytes).unwrap();
+        assert_eq!((d.players, d.max_players, d.region.as_str()), (Some(2), Some(12), "EU"));
+        assert_eq!(d.roster_seen_at, "2026-08-06 18:45 UTC");
+        let s = &d.slots;
+        assert_eq!((s[0].team.as_str(), s[0].label(), s[0].color.as_deref(), s[0].race.as_str()),
+                   ("Westfall Alliance", "Anders#1234".to_owned(), Some("#FF0303"), "human"));
+        assert_eq!((s[1].team.as_str(), s[1].label()), ("Team 2", "Open".to_owned()));
+        assert_eq!((s[2].label(), s[2].color.clone()), ("Computer (hard)".to_owned(), None));
+        assert_eq!((s[3].team.as_str(), s[3].observer, s[3].label()), ("Observers", true, "Obs#9".to_owned()));
+        assert_eq!(s[4].label(), "Closed");
+        // Your two samples: no roster read yet.
+        let none = parse_detail(br#"{"status":"OK","body":{"numPlayers":9,"numSlots":11,"region":"usw",
+          "rosterObservedAt":null,"slots":[]}}"#).unwrap();
+        assert!(none.slots.is_empty() && none.roster_seen_at.is_empty());
+        assert_eq!((none.players, none.max_players, none.region.as_str()), (Some(9), Some(11), "USW"));
+    }
+
+    #[test]
     fn reads_slots_from_forces_or_a_flat_list_and_refuses_errors() {
         let forces = br#"{"status":"OK","body":{"map":{"forces":[
           {"name":"Team 1","slots":[{"player":{"battleTag":"A#1"}},{"name":""}]},
           {"name":"Team 2","players":[{"battleTag":"B#2"}]}]}}}"#;
         let d = parse_detail(forces).unwrap();
         assert_eq!(d.slots, [
-            DetailSlot { team: "Team 1".into(), player: "A#1".into() },
-            DetailSlot { team: "Team 1".into(), player: String::new() },
-            DetailSlot { team: "Team 2".into(), player: "B#2".into() },
+            DetailSlot::plain("Team 1".into(), "A#1".into()),
+            DetailSlot::plain("Team 1".into(), String::new()),
+            DetailSlot::plain("Team 2".into(), "B#2".into()),
         ]);
         let flat = br#"{"status":"OK","body":{"host":"Bob#1","slots":[{"name":"C#3","team":"1"}]}}"#;
         let d = parse_detail(flat).unwrap();
         assert_eq!(d.host, "Bob#1");
         assert_eq!(d.slots[0].player, "C#3");
+        assert_eq!(d.slots[0].team, "1");
         assert!(parse_detail(br#"{"status":"ERROR","body":null}"#).is_err());
         assert!(parse_detail(br#"{"status":"OK","body":null}"#).is_err());
         assert!(parse_detail(b"<html>").is_err());

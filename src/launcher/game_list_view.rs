@@ -868,6 +868,12 @@ fn join_status(app: &App) -> String {
     state.join_note.clone().unwrap_or_default()
 }
 
+/// "#FF0303" → colour.
+fn hex_color(hex: &str) -> Option<iced::Color> {
+    let value = u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()?;
+    (hex.len() == 7).then(|| iced::Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8))
+}
+
 /// Opened room: picture (or icon), full names, slots and times.
 /// Whether the Join button works for this room, or why not.
 fn app_join_allowed(state: &GameListState, game: &ListedGame) -> Result<(), String> {
@@ -955,20 +961,45 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
                 };
                 lines = lines.push(muted(format!("Created {}{seen}", detail.created_at)).size(11));
             }
-            if detail.slots.iter().any(|s| !s.player.is_empty()) {
+            if let (Some(taken), Some(total)) = (detail.players, detail.max_players) {
+                let region = if detail.region.is_empty() { String::new() } else { format!(" · {}", detail.region) };
+                lines = lines.push(muted(format!("Now: {taken} of {total} taken{region}")).size(12));
+            }
+            // wc3stats only has a roster for rooms it has read (rosterObservedAt set);
+            // most rooms have none, and then nothing is shown.
+            if !detail.slots.is_empty() {
                 let mut grid = column![].spacing(2);
-                let mut team = None;
+                let mut team: Option<&str> = None;
                 for (index, slot) in detail.slots.iter().enumerate() {
-                    if !slot.team.is_empty() && team != Some(&slot.team) {
-                        team = Some(&slot.team);
+                    if !slot.team.is_empty() && team != Some(slot.team.as_str()) {
+                        team = Some(slot.team.as_str());
                         grid = grid.push(text(&slot.team).size(12).color(p::GOLD));
                     }
-                    let who = if slot.player.is_empty() { "Open" } else { slot.player.as_str() };
-                    grid = grid.push(muted(format!("{:>2}. {who}", index + 1)).size(12));
+                    let swatch: Element<'_, Message> = match slot.color.as_deref().and_then(hex_color) {
+                        Some(colour) => container(iced::widget::space().width(10).height(10))
+                            .style(move |_| container::Style { background: Some(colour.into()), ..Default::default() })
+                            .into(),
+                        None => iced::widget::space().width(10).height(10).into(),
+                    };
+                    let mut name = slot.label();
+                    if !slot.race.is_empty() && slot.status == "occupied" {
+                        name = format!("{name} · {}", slot.race);
+                    }
+                    let shade = if slot.player.is_empty() && slot.computer.is_none() { p::MUTED } else { p::TEXT };
+                    grid = grid.push(
+                        row![
+                            muted(format!("{:>2}.", index + 1)).size(12).width(22),
+                            swatch,
+                            text(name).size(12).color(shade),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if !detail.roster_seen_at.is_empty() {
+                    grid = grid.push(muted(format!("Roster seen {}", detail.roster_seen_at)).size(11));
                 }
                 lines = lines.push(grid);
-            } else {
-                lines = lines.push(muted("wc3stats does not list the players in this room.").size(11));
             }
         }
     }
@@ -1219,6 +1250,13 @@ mod tests {
             .unwrap();
         let p = decode_picture(&png).unwrap();
         assert_eq!((p.width, p.height, p.pixels.len()), (2, 2, 16));
+    }
+
+    #[test]
+    fn slot_colours_come_from_hex() {
+        assert_eq!(hex_color("#FF0303"), Some(iced::Color::from_rgb8(255, 3, 3)));
+        assert_eq!(hex_color("FF0303"), None);
+        assert_eq!(hex_color("#FFF"), None);
     }
 
     #[test]

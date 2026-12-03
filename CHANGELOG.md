@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.54.1 - 2026-12-04
+
+### Changed
+- Room details follow the documented wc3stats format (`https://wc3stats.com/assets/docs/api.txt`): when wc3stats has read a room's roster, each slot shows its number, player colour, BattleTag and race, grouped by team name (observers separately); empty slots show Open / Closed and computers "Computer (hard)". "Roster seen …" says when it was read.
+- The current slot count and server from the details (`numPlayers`, `numSlots`, `region`) are shown as "Now: 9 of 11 taken · USW".
+- Rooms without a roster (most of them: `rosterObservedAt` is null) no longer show a "does not list the players" line.
+
 ## 0.54.0 - 2026-12-04
 
 ### Added
