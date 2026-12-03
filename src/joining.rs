@@ -139,6 +139,7 @@ impl Flow {
         &self.place
     }
 
+    #[cfg(test)]
     pub fn joining(&self) -> bool {
         self.attempt.is_some()
     }

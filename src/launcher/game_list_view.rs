@@ -1308,7 +1308,7 @@ mod tests {
         let mut state = GameListState::default();
         assert!(!state.due(false), "nothing to do");
         assert!(state.due(true));
-        state.alerts = AlertSettings { enabled: true, keywords: " , ".into() };
+        state.alerts = AlertSettings { enabled: true, keywords: " , ".into(), ..Default::default() };
         assert!(!state.due(false), "blank keywords");
         state.alerts.keywords = "ds".into();
         assert!(state.due(false));
@@ -1328,7 +1328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = GameListState::load(dir.path());
         assert_eq!(state.alerts, AlertSettings::default());
-        state.alerts = AlertSettings { enabled: true, keywords: "ds, direct strike".into() };
+        state.alerts = AlertSettings { enabled: true, keywords: "ds, direct strike".into(), ..Default::default() };
         state.save(dir.path());
         assert!(state.alert_error.is_none());
         assert_eq!(GameListState::load(dir.path()).alerts, state.alerts);

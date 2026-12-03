@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.54.2 - 2026-12-04
+
+### Fixed
+- Tests did not compile since 0.54.0: two `AlertSettings` in the Game list tests lacked the new `auto_join` field.
+- Two "never used" warnings: `Flow::joining` and `Welcome::render` are only used by tests, so they are now test-only.
+
 ## 0.54.1 - 2026-12-04
 
 ### Changed

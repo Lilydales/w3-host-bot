@@ -97,6 +97,7 @@ impl Welcome {
         Command::new("SendGameChatMessage", json!({"content": text}))
     }
 
+    #[cfg(test)]
     fn render(&self, player: &str) -> String {
         self.render_with(player, "N/A", "N/A")
     }
