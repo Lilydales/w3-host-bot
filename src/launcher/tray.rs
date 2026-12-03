@@ -28,6 +28,17 @@ fn events() -> impl iced::futures::Stream<Item = Event> {
     })
 }
 
+/// A Windows notification from the tray icon; false when it cannot be shown.
+pub fn balloon(title: &str, body: &str) -> bool {
+    #[cfg(windows)]
+    return native::balloon(title, body);
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+        false
+    }
+}
+
 #[cfg(windows)]
 #[path = "tray_windows.rs"]
 mod native;

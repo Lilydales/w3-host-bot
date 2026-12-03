@@ -6,7 +6,7 @@ mod connection;
 mod ds_check;
 mod end_watch;
 mod game_list;
-pub use game_list::{ListedGame, map_family, similar};
+pub use game_list::{DetailSlot, GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, parse_detail, keyword_match, keywords, map_family, parse_wc3stats, similar};
 mod list_bump;
 mod controller;
 mod kick;
@@ -61,8 +61,6 @@ pub enum Control {
     Ban(KickRequest, String),
     EditSlot(SlotRequest),
     Reserved { number: u32, saved: bool },
-    /// Ask the game for its custom game list (answered with `Event::GameList`).
-    GameList,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,10 +115,6 @@ pub enum Event {
     /// A lobby chat line. `own` is true for the host's own messages.
     Chat { sender: String, text: String, own: bool },
     Reserve(u32),
-    /// The game's custom game list.
-    GameList(Vec<ListedGame>),
-    /// The game list cannot be fetched right now (why).
-    GameListUnavailable(String),
     Finished(Result<(), String>),
 }
 

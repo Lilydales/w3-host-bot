@@ -7,6 +7,35 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.53.0 - 2026-12-04
+
+### Added
+- **Room details from wc3stats** (`GET https://api.wc3stats.com/gamelist/{id}`), loaded only when you click a room (fetched again if reopened after 30 s): host BattleTag and clan, map version, folder (e.g. `Maps/Download/ANDRPG`) and checksum, created / last seen time, and the map picture when wc3stats has one. If wc3stats lists the room's players or forces, they are shown by team; otherwise the panel says the players are not listed. A room that closed shows "This room is no longer listed."
+
+## 0.52.0 - 2026-12-04
+
+### Added
+- **Richer Game list rows**, like wc3stats.com: map icon, slots "1 / 16" with a fill bar, room name (gold for your map, alert matches and your own room) with the map underneath, host, and when it was created ("a few seconds ago", "8 min ago").
+- **Click a room for details**: full map name, room name, slots taken/open, host, server, official tag and created time. If wc3stats has a map picture for the room it is shown (https only, checked as PNG/JPEG, max 2 MB); otherwise the map icon. Player names are not in the public list, so they are not shown.
+- The map icon is downloaded once from `wc3stats.com/assets/icons/map.png` into `%LOCALAPPDATA%\GHostReforged\cache`, checked before use and re-downloaded if the file is damaged. Without it (offline) the rows still work, just without the icon.
+
+## 0.51.0 - 2026-12-04
+
+### Changed
+- **Game list now comes from wc3stats.com** (`https://api.wc3stats.com/gamelist`) instead of asking Warcraft III, which did not answer. It works without Warcraft III running and without hosting. Each room shows players/slots, map, host, region and how long it has been open. Fetched every 20 s while the tab is open; after an error, at most once a minute, and the last list stays visible.
+
+### Added
+- **Room alerts** (Game list tab): turn on **Room alerts** and type keywords, comma separated (e.g. `ds, direct strike, legion`). When a **new** room matches its name, map or host, you get a Windows notification (click it to open the bot), the new `room_alert.wav` sound and a highlighted line in Recent activity.
+  - No spam: the first list (after starting the bot or turning alerts on) is only remembered, rooms are announced once, rooms open more than 10 minutes are never announced (e.g. after the PC wakes), and your own room is skipped. At most 3 notifications per check, then one "more new rooms" summary.
+  - Short keywords (up to 3 letters, like `ds`) match whole words only, so `ds` does not match "Kids TD"; longer ones match anywhere, ignoring spaces ("direct strike" matches "DirectStrike_v7").
+  - Checks every 30 s in the background while alerts are on, also with the window in the tray. Saved in `room_alerts.json` (for all profiles).
+
+### Fixed
+- "Today: … games · … in game" on the Hosting page now switches to the new day at midnight. Before, it kept showing the previous day until a hosting checkpoint, and never while not hosting.
+
+### Removed
+- The 0.50.0 request for the game list through Warcraft III (and its "Game list · fields" log line).
+
 ## 0.50.0 - 2026-12-03
 
 ### Added

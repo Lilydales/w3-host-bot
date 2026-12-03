@@ -17,10 +17,11 @@ pub enum Sound {
     GameStarted,
     GameEnded,
     PlayerKicked,
+    RoomAlert,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 8] = [
+    pub const ALL: [Sound; 9] = [
         Sound::HostingStarted,
         Sound::LobbyCreated,
         Sound::PlayerJoined,
@@ -29,6 +30,7 @@ impl Sound {
         Sound::GameStarted,
         Sound::GameEnded,
         Sound::PlayerKicked,
+        Sound::RoomAlert,
     ];
 
     pub fn file_name(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Sound {
             Sound::GameStarted => "game_started.wav",
             Sound::GameEnded => "game_ended.wav",
             Sound::PlayerKicked => "player_kicked.wav",
+            Sound::RoomAlert => "room_alert.wav",
         }
     }
 
@@ -55,6 +58,7 @@ impl Sound {
             Sound::GameStarted => include_bytes!("../../assets/sounds/game_started.wav"),
             Sound::GameEnded => include_bytes!("../../assets/sounds/game_ended.wav"),
             Sound::PlayerKicked => include_bytes!("../../assets/sounds/player_kicked.wav"),
+            Sound::RoomAlert => include_bytes!("../../assets/sounds/room_alert.wav"),
         }
     }
 
@@ -68,6 +72,7 @@ impl Sound {
             Sound::GameStarted => "the match starts loading",
             Sound::GameEnded => "your match ends",
             Sound::PlayerKicked => "a player is kicked or banned",
+            Sound::RoomAlert => "a new room matches your alert keywords",
         }
     }
 }

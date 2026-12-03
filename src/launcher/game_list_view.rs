@@ -1,60 +1,514 @@
-//! "Game list" tab on the Hosting page: the game's custom game list, filtered to rooms
-//! that look like the selected map (any version), with a count.
+//! "Game list" tab on the Hosting page and room alerts.
+//!
+//! The list comes from wc3stats.com, so it works without Warcraft III and without
+//! hosting. It is fetched every 20 s while the tab is open, and every 30 s in the
+//! background while room alerts are on (keywords set).
+//!
+//! Alerts only fire for rooms that were **not** in the list before: the first list
+//! after starting (or after turning alerts on) is only remembered, never announced,
+//! and a room is announced once. Rooms open for more than 10 minutes are never
+//! announced (e.g. after the PC wakes up), so there is no burst of old rooms.
 use super::{
-    app::{App, Message},
+    app::{App, Message, Page, SideTab},
     effects,
+    frame_art::Frame,
     palette as p,
     widgets::muted,
 };
-use ghost_reforged::hosting::{ListedGame, map_family, similar};
-use iced::{
-    Alignment, Element, Fill,
-    widget::{button, column, container, row, scrollable, text, toggler},
+use ghost_reforged::hosting::{
+    GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, keyword_match, parse_detail, keywords, map_family, parse_wc3stats, similar,
 };
-use std::time::{Duration, Instant};
+use iced::{
+    Alignment, Element, Fill, Task,
+    widget::{button, column, container, row, scrollable, text, text_input, toggler},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::Path,
+    time::{Duration, Instant},
+};
 
-/// While the tab is open, the list is asked for again this often.
-const AUTO_REFRESH: Duration = Duration::from_secs(20);
-/// How long "Asking the game…" is shown before saying there was no answer.
-const ANSWER_WAIT: Duration = Duration::from_secs(6);
+/// While the tab is open.
+const TAB_REFRESH: Duration = Duration::from_secs(20);
+/// In the background, while room alerts are on.
+const ALERT_REFRESH: Duration = Duration::from_secs(30);
+/// After a failed fetch, wait at least this long.
+const ERROR_BACKOFF: Duration = Duration::from_secs(60);
+/// Rooms open longer than this are never announced as new.
+const NEW_ROOM_SECONDS: u64 = 600;
+/// Toasts per fetch; more new rooms are summed up in one extra toast.
+const MAX_TOASTS: usize = 3;
+const SETTINGS_FILE: &str = "room_alerts.json";
+/// wc3stats' map icon, downloaded once into `cache/` and reused (offline too).
+const MAP_ICON_URL: &str = "https://wc3stats.com/assets/icons/map.png";
+const MAP_ICON_FILE: &str = "wc3stats-map.png";
+const PICTURE_LIMIT: u64 = 2 * 1024 * 1024;
+const PICTURE_MAX_SIDE: u32 = 1024;
+/// Map pictures kept in memory (only for rooms you open).
+const THUMB_CACHE: usize = 40;
+
+/// A decoded RGBA picture, sent from the download thread.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
+    let picture = ::image::load_from_memory(bytes)
+        .map_err(|_| "The picture is not a PNG or JPEG.".to_owned())?
+        .to_rgba8();
+    if picture.width() == 0 || picture.width() > PICTURE_MAX_SIDE || picture.height() > PICTURE_MAX_SIDE {
+        return Err("The picture has an unexpected size.".into());
+    }
+    Ok(Picture { width: picture.width(), height: picture.height(), pixels: picture.into_raw() })
+}
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .redirects(2)
+        .user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let response = agent.get(url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        ureq::Error::Transport(_) => "not reachable".to_owned(),
+    })?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(PICTURE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "download interrupted".to_owned())?;
+    if bytes.len() as u64 > PICTURE_LIMIT {
+        return Err("too large".into());
+    }
+    Ok(bytes)
+}
+
+/// The cached icon if it is there and valid; otherwise download, check and save it.
+/// A damaged cached file is replaced.
+fn map_icon(cache: &Path) -> Result<Picture, String> {
+    let path = cache.join(MAP_ICON_FILE);
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(picture) = decode_picture(&bytes)
+    {
+        return Ok(picture);
+    }
+    let bytes = download(MAP_ICON_URL)?;
+    let picture = decode_picture(&bytes)?;
+    let _ = std::fs::create_dir_all(cache);
+    if let Ok(mut file) = tempfile::NamedTempFile::new_in(cache) {
+        use std::io::Write;
+        if file.write_all(&bytes).is_ok() {
+            let _ = file.persist(&path);
+        }
+    }
+    Ok(picture)
+}
+
+fn fetch_detail(id: u64) -> Result<GameDetail, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let response = agent
+        .get(&game_detail_url(id))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|error| match error {
+            ureq::Error::Status(404, _) => "This room is no longer listed.".to_owned(),
+            ureq::Error::Status(code, _) => format!("wc3stats.com answered HTTP {code}."),
+            ureq::Error::Transport(_) => "wc3stats.com could not be reached.".to_owned(),
+        })?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(PICTURE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The room details download was interrupted.".to_owned())?;
+    if bytes.len() as u64 > PICTURE_LIMIT {
+        return Err("The room details were unexpectedly large.".into());
+    }
+    parse_detail(&bytes)
+}
+
+/// Details are fetched again when a room is reopened after this long.
+const DETAIL_FRESH: Duration = Duration::from_secs(30);
+
+async fn on_thread<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("ghost-game-list-picture".into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        })
+        .map_err(|error| error.to_string())?;
+    rx.await.map_err(|_| "interrupted".to_owned())?
+}
+const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSettings {
+    pub enabled: bool,
+    /// As typed: "ds, direct strike".
+    pub keywords: String,
+}
+
+/// Remembers which rooms were already listed, so only new ones are announced.
+#[derive(Debug, Default)]
+pub struct RoomWatch {
+    seen: HashSet<u64>,
+    primed: bool,
+}
+
+impl RoomWatch {
+    /// Forget everything; the next list is only remembered.
+    pub fn reset(&mut self) {
+        self.seen.clear();
+        self.primed = false;
+    }
+
+    /// Rooms in `games` that are new since the last list, still young and match a
+    /// keyword: (game, keyword). Every listed room is remembered either way.
+    pub fn update<'a>(
+        &mut self,
+        games: &'a [ListedGame],
+        keys: &[String],
+        own: &[&str],
+    ) -> Vec<(&'a ListedGame, String)> {
+        let first = !self.primed;
+        self.primed = true;
+        let mut found = Vec::new();
+        for game in games {
+            let new = self.seen.insert(game.id);
+            if first || !new || game.uptime.is_some_and(|up| up > NEW_ROOM_SECONDS) {
+                continue;
+            }
+            if own.iter().any(|mine| !mine.is_empty() && (*mine == game.name || *mine == game.host)) {
+                continue;
+            }
+            if let Some(key) = keyword_match(game, keys) {
+                found.push((game, key.to_owned()));
+            }
+        }
+        // Keep memory small: once large, keep only rooms still listed.
+        if self.seen.len() > 50_000 {
+            let listed: HashSet<u64> = games.iter().map(|g| g.id).collect();
+            self.seen.retain(|id| listed.contains(id));
+        }
+        found
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct GameListState {
     pub games: Vec<ListedGame>,
     pub received: Option<Instant>,
     pub requested: Option<Instant>,
-    /// Why the list is not available right now (from the hosting worker).
-    pub note: Option<String>,
+    pub fetching: bool,
+    pub error: Option<String>,
     pub show_all: bool,
+    pub alerts: AlertSettings,
+    pub alert_error: Option<String>,
+    pub watch: RoomWatch,
+    /// Rooms announced this session (shown in gold in the list).
+    pub alerted: HashSet<u64>,
+    /// The room whose details are open.
+    pub expanded: Option<u64>,
+    pub icon: Option<iced::widget::image::Handle>,
+    icon_tried: bool,
+    /// Map pictures by room: None while loading or when there is none.
+    thumbs: std::collections::HashMap<u64, Option<iced::widget::image::Handle>>,
+    /// Room details (`/gamelist/{id}`), fetched when a room is opened: when, result.
+    details: std::collections::HashMap<u64, (Instant, Option<Result<GameDetail, String>>)>,
 }
 
 impl GameListState {
-    pub fn due(&self) -> bool {
-        self.requested.is_none_or(|at| at.elapsed() >= AUTO_REFRESH)
+    pub fn load(directory: &Path) -> Self {
+        let alerts = std::fs::read(directory.join(SETTINGS_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { alerts, ..Self::default() }
     }
 
-    pub fn asked(&mut self) {
-        self.requested = Some(Instant::now());
-        self.note = None;
+    fn save(&mut self, directory: &Path) {
+        use std::io::Write;
+        let result = (|| -> Result<(), String> {
+            let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+            serde_json::to_writer(&mut file, &self.alerts).map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())?;
+            file.persist(directory.join(SETTINGS_FILE)).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        self.alert_error = result.err().map(|e| format!("Could not save room alerts: {e}"));
     }
 
-    pub fn answered(&mut self, games: Vec<ListedGame>) {
-        self.games = games;
-        self.received = Some(Instant::now());
-        self.note = None;
+    pub fn alert_keys(&self) -> Vec<String> {
+        if self.alerts.enabled { keywords(&self.alerts.keywords) } else { Vec::new() }
     }
 
-    fn waiting(&self) -> bool {
-        self.requested.is_some_and(|asked| {
-            self.received.is_none_or(|got| got < asked) && asked.elapsed() < ANSWER_WAIT
+    /// How often to fetch now, if at all.
+    fn interval(&self, tab_open: bool) -> Option<Duration> {
+        let base = (if tab_open {
+            Some(TAB_REFRESH)
+        } else if !self.alert_keys().is_empty() {
+            Some(ALERT_REFRESH)
+        } else {
+            None
+        })?;
+        Some(if self.error.is_some() { base.max(ERROR_BACKOFF) } else { base })
+    }
+
+    fn due(&self, tab_open: bool) -> bool {
+        !self.fetching
+            && self
+                .interval(tab_open)
+                .is_some_and(|every| self.requested.is_none_or(|at| at.elapsed() >= every))
+    }
+}
+
+fn fetch() -> Result<Vec<ListedGame>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .user_agent(concat!("GHost-Reforged/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let response = agent
+        .get(GAME_LIST_URL)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|error| match error {
+            ureq::Error::Status(code, _) => format!("wc3stats.com answered HTTP {code}."),
+            ureq::Error::Transport(_) => "wc3stats.com could not be reached.".to_owned(),
+        })?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(RESPONSE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The game list download was interrupted.".to_owned())?;
+    if bytes.len() as u64 > RESPONSE_LIMIT {
+        return Err("The game list answer was unexpectedly large.".into());
+    }
+    parse_wc3stats(&bytes)
+}
+
+async fn fetch_async() -> Result<Vec<ListedGame>, String> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("ghost-game-list".into())
+        .spawn(move || {
+            let _ = tx.send(fetch());
         })
+        .map_err(|error| error.to_string())?;
+    rx.await.map_err(|_| "The game list request was interrupted.".to_owned())?
+}
+
+impl App {
+    fn game_tab_open(&self) -> bool {
+        self.page == Page::Hosting && self.side_tab == SideTab::Games && !self.hidden
     }
 
-    fn unanswered(&self) -> bool {
-        self.requested.is_some_and(|asked| {
-            self.received.is_none_or(|got| got < asked) && asked.elapsed() >= ANSWER_WAIT
-        })
+    fn start_game_list_fetch(&mut self) -> Task<Message> {
+        if self.game_list.fetching {
+            return Task::none();
+        }
+        self.game_list.fetching = true;
+        self.game_list.requested = Some(Instant::now());
+        Task::perform(fetch_async(), Message::GameListFetched)
     }
+
+    /// Called from the 3-second poll: fetch when the tab or room alerts need it.
+    pub(super) fn game_list_poll(&mut self) -> Task<Message> {
+        let icon = if self.game_tab_open() && !self.game_list.icon_tried {
+            self.game_list.icon_tried = true;
+            let cache = self.data_directory.join("cache");
+            Task::perform(on_thread(move || map_icon(&cache)), Message::GameListIcon)
+        } else {
+            Task::none()
+        };
+        let list = if self.game_list.due(self.game_tab_open()) {
+            self.start_game_list_fetch()
+        } else {
+            Task::none()
+        };
+        Task::batch([icon, list])
+    }
+
+    pub(super) fn game_list_message(&mut self, message: &Message) -> Option<Task<Message>> {
+        match message {
+            Message::SideTab(SideTab::Games) => {
+                self.side_tab = SideTab::Games;
+                if self.game_list.icon.is_none() {
+                    self.game_list.icon_tried = false;
+                }
+                let fresh = self.game_list.received.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+                Some(if fresh { Task::none() } else { self.start_game_list_fetch() })
+            }
+            Message::GameListRefresh => Some(self.start_game_list_fetch()),
+            Message::GameListToggle(id) => {
+                let id = *id;
+                let state = &mut self.game_list;
+                state.expanded = (state.expanded != Some(id)).then_some(id);
+                if state.expanded.is_none() {
+                    return Some(Task::none());
+                }
+                let thumb = state.games.iter().find(|g| g.id == id).and_then(|g| g.thumbnail.clone());
+                let mut tasks = vec![self.load_thumb(id, thumb)];
+                let state = &mut self.game_list;
+                let stale = state.details.get(&id).is_none_or(|(at, result)| {
+                    result.is_some() && at.elapsed() >= DETAIL_FRESH
+                });
+                if stale {
+                    if state.details.len() >= THUMB_CACHE {
+                        state.details.clear();
+                    }
+                    state.details.insert(id, (Instant::now(), None));
+                    tasks.push(Task::perform(on_thread(move || fetch_detail(id)), move |result| {
+                        Message::GameListDetail(id, result)
+                    }));
+                }
+                Some(Task::batch(tasks))
+            }
+            Message::GameListDetail(id, result) => {
+                let thumb = result.as_ref().ok().and_then(|d| d.thumbnail.clone());
+                self.game_list.details.insert(*id, (Instant::now(), Some(result.clone())));
+                Some(self.load_thumb(*id, thumb))
+            }
+            Message::GameListIcon(result) => {
+                match result {
+                    Ok(p) => {
+                        self.game_list.icon = Some(iced::widget::image::Handle::from_rgba(p.width, p.height, p.pixels.clone()));
+                    }
+                    // Tried again the next time the tab is opened; rows work without it.
+                    Err(_) => {}
+                }
+                Some(Task::none())
+            }
+            Message::GameListThumb(id, result) => {
+                if let Ok(p) = result {
+                    self.game_list.thumbs.insert(
+                        *id,
+                        Some(iced::widget::image::Handle::from_rgba(p.width, p.height, p.pixels.clone())),
+                    );
+                }
+                Some(Task::none())
+            }
+            Message::GameListAll(all) => {
+                self.game_list.show_all = *all;
+                Some(Task::none())
+            }
+            Message::RoomAlerts(on) => {
+                self.game_list.alerts.enabled = *on;
+                // Rooms already open when alerts are turned on are never announced.
+                self.game_list.watch.reset();
+                if !self.game_list.games.is_empty() {
+                    let games = self.game_list.games.clone();
+                    self.game_list.watch.update(&games, &[], &[]);
+                }
+                let directory = self.data_directory.clone();
+                self.game_list.save(&directory);
+                Some(Task::none())
+            }
+            Message::AlertKeywords(value) => {
+                self.game_list.alerts.keywords = value.chars().filter(|c| *c != '\r').take(300).collect();
+                let directory = self.data_directory.clone();
+                self.game_list.save(&directory);
+                Some(Task::none())
+            }
+            Message::GameListFetched(result) => {
+                self.game_list.fetching = false;
+                match result {
+                    Ok(games) => {
+                        let keys = self.game_list.alert_keys();
+                        let own_lobby = self.lobby.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+                        let own_name = self.own_name.clone().unwrap_or_default();
+                        let found: Vec<(ListedGame, String)> = self
+                            .game_list
+                            .watch
+                            .update(games, &keys, &[own_lobby.as_str(), own_name.as_str()])
+                            .into_iter()
+                            .map(|(game, key)| (game.clone(), key))
+                            .collect();
+                        self.game_list.games = games.clone();
+                        self.game_list.received = Some(Instant::now());
+                        if self.game_list.error.take().is_some() {
+                            self.log("Game list · wc3stats.com is reachable again");
+                        }
+                        self.announce_rooms(&found);
+                    }
+                    Err(error) => {
+                        if self.game_list.error.as_deref() != Some(error.as_str()) {
+                            self.log(&format!("Game list · {error}"));
+                        }
+                        self.game_list.error = Some(error.clone());
+                    }
+                }
+                Some(Task::none())
+            }
+            _ => None,
+        }
+    }
+
+    /// Downloads a room's map picture once (https only).
+    fn load_thumb(&mut self, id: u64, url: Option<String>) -> Task<Message> {
+        let state = &mut self.game_list;
+        let Some(url) = url else { return Task::none() };
+        if state.thumbs.get(&id).is_some_and(Option::is_some) {
+            return Task::none();
+        }
+        if state.thumbs.len() >= THUMB_CACHE {
+            state.thumbs.clear();
+        }
+        state.thumbs.insert(id, None);
+        Task::perform(
+            on_thread(move || download(&url).and_then(|b| decode_picture(&b))),
+            move |result| Message::GameListThumb(id, result),
+        )
+    }
+
+    fn announce_rooms(&mut self, found: &[(ListedGame, String)]) {
+        if found.is_empty() {
+            return;
+        }
+        self.sound(super::sounds::Sound::RoomAlert);
+        for (index, (game, key)) in found.iter().enumerate() {
+            self.game_list.alerted.insert(game.id);
+            let detail = room_detail(game);
+            self.log_line(&format!("New room · {} · {detail} · matched \"{key}\"", display_name(game)), true);
+            if index < MAX_TOASTS {
+                super::tray::balloon(&format!("New room: {}", display_name(game)), &detail);
+            }
+        }
+        if found.len() > MAX_TOASTS {
+            super::tray::balloon(
+                "More new rooms",
+                &format!("{} more rooms match your alert keywords. Open Game list to see them.", found.len() - MAX_TOASTS),
+            );
+        }
+    }
+}
+
+fn display_name(game: &ListedGame) -> String {
+    if game.name.is_empty() { "(no name)".into() } else { game.name.clone() }
+}
+
+/// "Direct Strike 6.5.13f · 3/6 · EU · Bob#1"
+fn room_detail(game: &ListedGame) -> String {
+    let count = format!("{}/{}", game.players, game.max_players);
+    [game.map.as_str(), count.as_str(), game.region.as_str(), game.host.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// "Direct Strike" from the selected map's file name (version dropped).
@@ -72,6 +526,198 @@ fn family_label(words: &[String]) -> String {
         .join(" ")
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// How long ago a room was created, like wc3stats: "a few seconds ago", "7 min ago".
+fn opened_ago(game: &ListedGame, now: u64) -> Option<String> {
+    let seconds = match game.created {
+        Some(created) if created <= now => now - created,
+        _ => game.uptime?,
+    };
+    Some(match seconds {
+        0..45 => "a few seconds ago".to_owned(),
+        45..90 => "a minute ago".to_owned(),
+        90..3600 => format!("{} min ago", (seconds + 30) / 60),
+        3600..7200 => "an hour ago".to_owned(),
+        7200..86400 => format!("{} hours ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86400),
+    })
+}
+
+fn ago(at: Instant) -> String {
+    let s = at.elapsed().as_secs();
+    if s < 60 { format!("{s} s ago") } else { format!("{} min ago", s / 60) }
+}
+
+/// The map icon (from wc3stats, cached) or an empty square of the same size.
+fn icon(state: &GameListState, size: f32) -> Element<'_, Message> {
+    match &state.icon {
+        Some(handle) => iced::widget::image(handle.clone()).width(size).height(size).into(),
+        None => iced::widget::space().width(size).height(size).into(),
+    }
+}
+
+/// A thin bar under the slot count: taken / total, like wc3stats.
+fn fill_bar<'a>(taken: u32, total: u32) -> Element<'a, Message> {
+    let total = total.max(1);
+    let taken = taken.min(total);
+    let part = |portion: u32, colour: iced::Color| -> Element<'a, Message> {
+        container(iced::widget::space().height(3))
+            .width(iced::Length::FillPortion(portion.max(1) as u16))
+            .style(move |_| container::Style { background: Some(colour.into()), ..Default::default() })
+            .into()
+    };
+    let mut bar = row![];
+    if taken > 0 {
+        bar = bar.push(part(taken, p::ACCENT));
+    }
+    if taken < total {
+        bar = bar.push(part(total - taken, p::LINE));
+    }
+    bar.width(56).into()
+}
+
+/// One room: icon · slots + bar · name / map · host · created. Click for details.
+fn room_row<'a>(
+    state: &'a GameListState,
+    game: &'a ListedGame,
+    now: u64,
+    yours: bool,
+    watched: bool,
+    alike: bool,
+    open: bool,
+) -> Element<'a, Message> {
+    let name = if yours { format!("{} (yours)", display_name(game)) } else { display_name(game) };
+    let colour = if yours || watched || alike { p::GOLD } else { p::TEXT };
+    let slots = column![
+        text(format!("{} / {}", game.players, game.max_players)).size(13).color(p::TEXT),
+        fill_bar(game.players, game.max_players),
+    ]
+    .spacing(3)
+    .width(60);
+    let mut title = column![text(name).size(14).color(colour)];
+    if !game.map.is_empty() {
+        title = title.push(muted(&game.map).size(12));
+    }
+    let content = row![
+        icon(state, 22.0),
+        slots,
+        container(title).width(Fill),
+        text(&game.host).size(12).color(p::MUTED).width(120),
+        text(opened_ago(game, now).unwrap_or_default()).size(12).color(p::MUTED).width(100),
+        text(if open { "▴" } else { "▾" }).size(12).color(p::MUTED),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    button(content)
+        .padding([4, 6])
+        .width(Fill)
+        .style(move |theme, status| {
+            let mut style = p::inset(theme, status);
+            if open || matches!(status, button::Status::Hovered) {
+                style.background = Some(iced::Color { a: 0.06, ..p::GOLD }.into());
+            }
+            style
+        })
+        .on_press(Message::GameListToggle(game.id))
+        .into()
+}
+
+/// Opened room: picture (or icon), full names, slots and times.
+fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) -> Element<'a, Message> {
+    let picture: Element<'_, Message> = match state.thumbs.get(&game.id) {
+        Some(Some(handle)) => iced::widget::image(handle.clone()).width(72).height(72).into(),
+        _ => icon(state, 48.0),
+    };
+    let open_slots = game.max_players.saturating_sub(game.players);
+    let mut lines = column![
+        text(if game.map.is_empty() { display_name(game) } else { game.map.clone() }).size(14).color(p::GOLD),
+        muted(format!("Room: {}", display_name(game))).size(12),
+        muted(format!(
+            "Slots: {} of {} taken · {} open",
+            game.players, game.max_players, open_slots
+        ))
+        .size(12),
+    ]
+    .spacing(3);
+    let mut where_who = Vec::new();
+    if !game.host.is_empty() {
+        where_who.push(format!("Host: {}", game.host));
+    }
+    if !game.region.is_empty() {
+        where_who.push(format!("Server: {}", game.region));
+    }
+    if game.official {
+        where_who.push("Official game".into());
+    }
+    if !where_who.is_empty() {
+        lines = lines.push(muted(where_who.join(" · ")).size(12));
+    }
+    if let Some(ago) = opened_ago(game, now) {
+        lines = lines.push(muted(format!("Created {ago}")).size(12));
+    }
+    match state.details.get(&game.id).map(|(_, result)| result) {
+        None | Some(None) => lines = lines.push(muted("Loading room details…").size(11)),
+        Some(Some(Err(error))) => lines = lines.push(text(error).size(11).color(p::ERROR)),
+        Some(Some(Ok(detail))) => {
+            let mut host = Vec::new();
+            if !detail.host.is_empty() && detail.host != game.host {
+                host.push(format!("Host: {}", detail.host));
+            }
+            if !detail.clan.is_empty() {
+                host.push(format!("Clan: {}", detail.clan));
+            }
+            if !host.is_empty() {
+                lines = lines.push(muted(host.join(" · ")).size(12));
+            }
+            let mut map = Vec::new();
+            if !detail.map_version.is_empty() {
+                map.push(format!("Version {}", detail.map_version));
+            }
+            if !detail.map_folder.is_empty() {
+                map.push(format!("Folder Maps/{}", detail.map_folder));
+            }
+            if !detail.checksum.is_empty() {
+                map.push(format!("Checksum {}", detail.checksum));
+            }
+            if !map.is_empty() {
+                lines = lines.push(muted(map.join(" · ")).size(12));
+            }
+            if !detail.created_at.is_empty() {
+                let seen = if detail.last_seen_at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · last seen {}", detail.last_seen_at)
+                };
+                lines = lines.push(muted(format!("Created {}{seen}", detail.created_at)).size(11));
+            }
+            if detail.slots.iter().any(|s| !s.player.is_empty()) {
+                let mut grid = column![].spacing(2);
+                let mut team = None;
+                for (index, slot) in detail.slots.iter().enumerate() {
+                    if !slot.team.is_empty() && team != Some(&slot.team) {
+                        team = Some(&slot.team);
+                        grid = grid.push(text(&slot.team).size(12).color(p::GOLD));
+                    }
+                    let who = if slot.player.is_empty() { "Open" } else { slot.player.as_str() };
+                    grid = grid.push(muted(format!("{:>2}. {who}", index + 1)).size(12));
+                }
+                lines = lines.push(grid);
+            } else {
+                lines = lines.push(muted("wc3stats does not list the players in this room.").size(11));
+            }
+        }
+    }
+    container(row![picture, lines].spacing(12).align_y(Alignment::Start))
+        .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 8.0, left: 36.0 })
+        .width(Fill)
+        .into()
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let state = &app.game_list;
     let family = app
@@ -82,104 +728,111 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .map(|path| map_family(&path.to_string_lossy()))
         .unwrap_or_default();
     let label = family_label(&family);
-    let mut matching: Vec<&ListedGame> = state.games.iter().filter(|g| similar(g, &family)).collect();
-    matching.sort_by(|a, b| b.players.cmp(&a.players));
+    let show_all = state.show_all || family.is_empty();
+    let matching: Vec<&ListedGame> = state.games.iter().filter(|g| similar(g, &family)).collect();
     let players: u32 = matching.iter().map(|g| g.players).sum();
-    let summary = if state.received.is_none() {
-        format!("{label} rooms")
-    } else {
-        format!(
+    let summary = match (state.received, family.is_empty()) {
+        (None, _) => "Custom games".to_owned(),
+        (Some(_), true) => format!("{} games listed", state.games.len()),
+        (Some(_), false) => format!(
             "{label}: {} {} · {players} {} · {} listed",
             matching.len(),
             if matching.len() == 1 { "room" } else { "rooms" },
             if players == 1 { "player" } else { "players" },
             state.games.len()
-        )
-    };
-    let can_refresh = app.worker.is_some() && !state.waiting();
-    let header = row![
-        text(summary).size(14).color(p::GOLD).width(Fill),
-        toggler(state.show_all)
-            .label("Show all")
-            .size(18)
-            .text_size(13)
-            .on_toggle(Message::GameListAll),
-        effects::hover(
-            button(text("Refresh").size(14).color(p::GOLD))
-                .padding([0, 4])
-                .style(p::inset)
-                .on_press_maybe(can_refresh.then_some(Message::GameListRefresh)),
-            can_refresh,
         ),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    let status = if app.worker.is_none() {
-        "Start hosting to see the game list.".to_owned()
-    } else if let Some(note) = &state.note {
-        note.clone()
-    } else if state.waiting() {
-        "Asking the game…".to_owned()
-    } else if state.unanswered() {
-        "No answer from the game yet. It may only send the list on some screens.".to_owned()
-    } else if let Some(at) = state.received {
-        format!("Updated {} s ago · refreshes every {} s while this tab is open", at.elapsed().as_secs(), AUTO_REFRESH.as_secs())
-    } else {
-        String::new()
+    };
+    let can_refresh = !state.fetching;
+    let mut header = row![text(summary).size(14).color(p::GOLD).width(Fill)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    if !family.is_empty() {
+        header = header.push(
+            toggler(state.show_all)
+                .label("Show all")
+                .size(18)
+                .text_size(13)
+                .on_toggle(Message::GameListAll),
+        );
+    }
+    header = header.push(effects::hover(
+        button(text("Refresh").size(14).color(p::GOLD))
+            .padding([0, 4])
+            .style(p::inset)
+            .on_press_maybe(can_refresh.then_some(Message::GameListRefresh)),
+        can_refresh,
+    ));
+    let status = match (&state.error, state.received) {
+        (Some(error), Some(at)) => format!("{error} Showing the list from {}.", ago(at)),
+        (Some(error), None) => error.clone(),
+        (None, _) if state.fetching && state.received.is_none() => "Loading from wc3stats.com…".to_owned(),
+        (None, Some(at)) => format!("wc3stats.com · updated {} · refreshes every {} s here", ago(at), TAB_REFRESH.as_secs()),
+        (None, None) => String::new(),
     };
 
+    // Room alerts.
+    let keys = state.alert_keys();
+    let input = text_input("Alert keywords, comma separated, e.g. ds, direct strike", &state.alerts.keywords)
+        .on_input(Message::AlertKeywords)
+        .padding([5, 10])
+        .size(13)
+        .style(p::input);
+    let alert_note = if let Some(error) = &state.alert_error {
+        error.clone()
+    } else if !state.alerts.enabled {
+        "Room alerts are off.".to_owned()
+    } else if keys.is_empty() {
+        "Type keywords to be told about new rooms.".to_owned()
+    } else {
+        format!(
+            "Notifies you about new rooms only (not ones already open) · checks every {} s, even with W3 closed",
+            ALERT_REFRESH.as_secs()
+        )
+    };
+    let alerts = column![
+        row![
+            toggler(state.alerts.enabled)
+                .label("Room alerts")
+                .size(18)
+                .text_size(13)
+                .on_toggle(Message::RoomAlerts),
+            effects::skin(input, Frame::Input),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        muted(alert_note).size(12),
+    ]
+    .spacing(4);
+
     let own = app.lobby.as_ref().map(|lobby| lobby.name.as_str());
-    let mut shown: Vec<(&ListedGame, bool)> = if state.show_all {
-        let mut all: Vec<(&ListedGame, bool)> =
-            state.games.iter().map(|g| (g, similar(g, &family))).collect();
-        all.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.players.cmp(&a.0.players)));
-        all
+    let mut shown: Vec<(&ListedGame, bool)> = if show_all {
+        state.games.iter().map(|g| (g, similar(g, &family))).collect()
     } else {
         matching.iter().map(|g| (*g, true)).collect()
     };
-    shown.truncate(200);
+    // Your map's rooms first, then fuller rooms first.
+    shown.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.players.cmp(&a.0.players)));
+    shown.truncate(300);
     let mut list = column![].spacing(6);
     if state.received.is_some() && shown.is_empty() {
-        list = list.push(muted(if state.show_all {
-            "No games listed.".to_owned()
-        } else {
-            format!("No {label} rooms listed right now. Turn on Show all to see every game.")
-        }));
+        list = list.push(muted(format!(
+            "No {label} rooms listed right now. Turn on Show all to see every game."
+        )));
     }
+    let now = unix_now();
     for (game, alike) in shown {
         let yours = own.is_some_and(|name| name == game.name);
-        let name = match (game.name.is_empty(), yours) {
-            (true, _) => "(no name)".to_owned(),
-            (false, true) => format!("{} (yours)", game.name),
-            (false, false) => game.name.clone(),
-        };
-        let details: Vec<&str> = [game.map.as_str(), game.host.as_str(), game.region.as_str()]
-            .into_iter()
-            .filter(|d| !d.is_empty())
-            .collect();
-        let mut info = column![text(name).size(14).color(if (alike && state.show_all) || yours {
-            p::GOLD
-        } else {
-            p::TEXT
-        })];
-        if !details.is_empty() {
-            info = info.push(muted(details.join(" · ")).size(12));
+        let watched = state.alerted.contains(&game.id) || keyword_match(game, &keys).is_some();
+        let open = state.expanded == Some(game.id);
+        list = list.push(room_row(state, game, now, yours, watched, alike && show_all && !family.is_empty(), open));
+        if open {
+            list = list.push(room_details(state, game, now));
         }
-        list = list.push(
-            row![
-                text(format!("{}/{}", game.players, game.max_players))
-                    .size(14)
-                    .color(p::MUTED)
-                    .width(48),
-                container(info).width(Fill),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
     }
     column![
         header,
         muted(status).size(12),
+        alerts,
         scrollable(container(list).padding(iced::Padding { right: 10.0, ..Default::default() }).width(Fill))
             .style(p::scrollbar)
             .height(Fill),
@@ -193,6 +846,48 @@ pub fn view(app: &App) -> Element<'_, Message> {
 mod tests {
     use super::*;
 
+    fn room(id: u64, name: &str, uptime: Option<u64>) -> ListedGame {
+        ListedGame {
+            id,
+            name: name.into(),
+            map: "Direct Strike 6.5.13f".into(),
+            host: "Bob#1".into(),
+            region: "EU".into(),
+            players: 2,
+            max_players: 6,
+            uptime,
+            created: None,
+            thumbnail: None,
+            official: false,
+        }
+    }
+
+    #[test]
+    fn created_reads_like_wc3stats() {
+        let mut eight = room(46700199, "EIGHT SPIRES PVP TD", Some(463));
+        eight.created = Some(1_796_328_562);
+        assert_eq!(opened_ago(&eight, 1_796_328_562 + 20).unwrap(), "a few seconds ago");
+        assert_eq!(opened_ago(&eight, 1_796_328_562 + 60).unwrap(), "a minute ago");
+        assert_eq!(opened_ago(&eight, 1_796_328_562 + 463).unwrap(), "8 min ago");
+        assert_eq!(opened_ago(&eight, 1_796_328_562 + 3 * 3600).unwrap(), "3 hours ago");
+        // A clock behind the server's: use the reported uptime instead.
+        assert_eq!(opened_ago(&eight, 1).unwrap(), "8 min ago");
+        eight.created = None;
+        eight.uptime = None;
+        assert!(opened_ago(&eight, 1).is_none());
+    }
+
+    #[test]
+    fn a_damaged_picture_is_refused() {
+        assert!(decode_picture(b"not a png").is_err());
+        let mut png = Vec::new();
+        ::image::RgbaImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png)
+            .unwrap();
+        let p = decode_picture(&png).unwrap();
+        assert_eq!((p.width, p.height, p.pixels.len()), (2, 2, 16));
+    }
+
     #[test]
     fn family_label_is_title_case_without_version() {
         assert_eq!(family_label(&map_family("Direct Strike 6.5.13f.w3x")), "Direct Strike");
@@ -200,14 +895,73 @@ mod tests {
     }
 
     #[test]
-    fn waiting_then_unanswered_then_answered() {
+    fn rooms_already_listed_are_never_announced() {
+        let keys = keywords("direct strike");
+        let mut watch = RoomWatch::default();
+        let first = vec![room(1, "ds a", Some(5)), room(2, "ds b", Some(5))];
+        assert!(watch.update(&first, &keys, &[]).is_empty(), "first list is only remembered");
+        let second = vec![room(1, "ds a", Some(35)), room(2, "ds b", Some(35)), room(3, "ds c", Some(10))];
+        let found = watch.update(&second, &keys, &[]);
+        assert_eq!(found.iter().map(|(g, _)| g.id).collect::<Vec<_>>(), [3]);
+        assert!(watch.update(&second, &keys, &[]).is_empty(), "announced once");
+        // A room that disappears for one fetch and comes back is not new.
+        watch.update(&first, &keys, &[]);
+        assert!(watch.update(&second, &keys, &[]).is_empty());
+    }
+
+    #[test]
+    fn old_rooms_own_rooms_and_non_matching_rooms_are_skipped() {
+        let keys = keywords("direct strike");
+        let mut watch = RoomWatch::default();
+        watch.update(&[], &keys, &[]);
+        let mut other = room(4, "Legion", Some(5));
+        other.map = "Legion TD".into();
+        let games = vec![
+            room(1, "after sleep", Some(NEW_ROOM_SECONDS + 1)),
+            room(2, "DS #7", Some(5)),
+            other,
+            room(5, "no uptime", None),
+        ];
+        let found = watch.update(&games, &keys, &["DS #7"]);
+        assert_eq!(found.iter().map(|(g, _)| g.id).collect::<Vec<_>>(), [5]);
+        assert_eq!(found[0].1, "direct strike");
+        // Alerts off (no keys): rooms are still remembered, nothing announced.
+        let mut quiet = RoomWatch::default();
+        quiet.update(&[], &[], &[]);
+        assert!(quiet.update(&games, &[], &[]).is_empty());
+        assert!(quiet.update(&games, &keys, &[]).is_empty(), "remembered while off");
+    }
+
+    #[test]
+    fn fetch_schedule_follows_the_tab_alerts_and_errors() {
         let mut state = GameListState::default();
-        assert!(state.due());
-        state.asked();
-        assert!(state.waiting() && !state.unanswered() && !state.due());
-        state.requested = Some(Instant::now() - ANSWER_WAIT);
-        assert!(!state.waiting() && state.unanswered());
-        state.answered(Vec::new());
-        assert!(!state.waiting() && !state.unanswered());
+        assert!(!state.due(false), "nothing to do");
+        assert!(state.due(true));
+        state.alerts = AlertSettings { enabled: true, keywords: " , ".into() };
+        assert!(!state.due(false), "blank keywords");
+        state.alerts.keywords = "ds".into();
+        assert!(state.due(false));
+        state.requested = Some(Instant::now());
+        assert!(!state.due(true));
+        state.requested = Some(Instant::now() - TAB_REFRESH);
+        assert!(state.due(true) && !state.due(false));
+        state.error = Some("down".into());
+        assert!(!state.due(true), "backs off after an error");
+        state.fetching = true;
+        state.requested = None;
+        assert!(!state.due(true));
+    }
+
+    #[test]
+    fn alert_settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = GameListState::load(dir.path());
+        assert_eq!(state.alerts, AlertSettings::default());
+        state.alerts = AlertSettings { enabled: true, keywords: "ds, direct strike".into() };
+        state.save(dir.path());
+        assert!(state.alert_error.is_none());
+        assert_eq!(GameListState::load(dir.path()).alerts, state.alerts);
+        std::fs::write(dir.path().join(SETTINGS_FILE), b"garbage").unwrap();
+        assert_eq!(GameListState::load(dir.path()).alerts, AlertSettings::default());
     }
 }

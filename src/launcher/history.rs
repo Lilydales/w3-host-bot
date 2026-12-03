@@ -440,6 +440,12 @@ impl History {
             WHERE match_id={id} AND player={} AND own=0", literal(reason), literal(name)));
     }
 
+    /// The local date changed since `today` was last set (e.g. the bot ran past midnight).
+    pub fn day_changed(&self) -> bool {
+        self.db.is_some()
+            && local_day(unix_now()).is_ok_and(|day| self.today.as_deref() != Some(day.as_str()))
+    }
+
     pub fn refresh_days(&mut self) {
         if self.db.is_none() { return; }
         let today = match local_day(unix_now()) {

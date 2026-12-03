@@ -77,8 +77,6 @@ pub(super) fn run(
     let mut end_watch = super::end_watch::EndWatch::default();
     let mut seat = super::seat::SeatPicker::default();
     let mut list_bump = super::list_bump::ListBump::default();
-    // The game list's field names are logged once, to confirm what the game sends.
-    let mut list_fields_logged = false;
     // The game often reports the same screen twice in a row; log each change once.
     let mut last_screen: Option<String> = None;
     let mut focused_game = false;
@@ -402,35 +400,6 @@ pub(super) fn run(
             commands.extend(bump_commands);
             if let Some(line) = line {
                 let _ = tx.send(Event::Activity(Activity::Command(line)));
-            }
-            if matches!(control, Some(Control::GameList)) {
-                if matches!(engine.phase, Phase::Lobby | Phase::Cooldown(_)) {
-                    commands.push(Command::empty("GetGameList"));
-                } else {
-                    let _ = tx.send(Event::GameListUnavailable(
-                        if engine.awaiting_session() {
-                            "Waiting for Battle.net…"
-                        } else {
-                            "Available while your lobby is open or between games."
-                        }
-                        .into(),
-                    ));
-                }
-            }
-            if let Some(event) = &event
-                && event["messageType"] == "GameList"
-                && let Some(games) = super::game_list::parse(&event["payload"])
-            {
-                if !list_fields_logged
-                    && let Some(fields) = super::game_list::field_names(&event["payload"])
-                {
-                    list_fields_logged = true;
-                    let _ = tx.send(Event::Activity(Activity::Command(format!(
-                        "Game list · {} games · fields: {fields}",
-                        games.len()
-                    ))));
-                }
-                let _ = tx.send(Event::GameList(games));
             }
             commands.extend(observer_trim.next(
                 &engine,

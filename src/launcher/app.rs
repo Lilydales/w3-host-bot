@@ -167,6 +167,15 @@ pub enum Message {
     GameListRefresh,
     /// Game list: show every game, not only rooms for the selected map.
     GameListAll(bool),
+    GameListFetched(Result<Vec<ghost_reforged::hosting::ListedGame>, String>),
+    /// Room alerts on/off, and the keywords as typed.
+    RoomAlerts(bool),
+    AlertKeywords(String),
+    /// Game list: open or close a room's details.
+    GameListToggle(u64),
+    GameListIcon(Result<super::game_list_view::Picture, String>),
+    GameListThumb(u64, Result<super::game_list_view::Picture, String>),
+    GameListDetail(u64, Result<ghost_reforged::hosting::GameDetail, String>),
     ChatInput(String),
     ChatSend,
     PlaySounds(bool),
@@ -507,7 +516,7 @@ impl App {
             chat_lines: VecDeque::new(),
             chat_input: String::new(),
             chat_unread: 0,
-            game_list: Default::default(),
+            game_list: super::game_list_view::GameListState::load(directory),
             sounds: super::sounds::Sounds::new(directory),
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
@@ -587,6 +596,9 @@ impl App {
         // Read the selected map's preview picture when the map changes (cheap otherwise).
         self.map_preview.want(self.form.profile.map.as_deref());
         if let Some(task) = self.update_message(&message) {
+            return task;
+        }
+        if let Some(task) = self.game_list_message(&message) {
             return task;
         }
         if let Some(task) = self.ds_map_message(&message) {
@@ -899,12 +911,17 @@ impl App {
                 if tab == SideTab::Chat {
                     self.chat_unread = 0;
                 }
-                if tab == SideTab::Games {
-                    self.request_game_list();
-                }
             }
-            Message::GameListRefresh => self.request_game_list(),
-            Message::GameListAll(all) => self.game_list.show_all = all,
+            // Handled in `game_list_message`.
+            Message::GameListRefresh
+            | Message::GameListAll(_)
+            | Message::GameListFetched(_)
+            | Message::RoomAlerts(_)
+            | Message::AlertKeywords(_)
+            | Message::GameListToggle(_)
+            | Message::GameListIcon(_)
+            | Message::GameListThumb(..)
+            | Message::GameListDetail(..) => {}
             Message::ChatInput(value) => {
                 self.chat_input = value.chars().filter(|c| !c.is_control()).take(240).collect();
             }
@@ -1017,8 +1034,14 @@ impl App {
                 if self.page == Page::Options {
                     self.refresh_ban_entries();
                 }
+                // "Today: …" follows the clock past midnight, hosting or not.
+                if self.history.day_changed() {
+                    self.history.refresh_days();
+                }
                 self.probing = true;
+                let game_list = self.game_list_poll();
                 return Task::batch([
+                    game_list,
                     Task::perform(async { process::observe() }, Message::ProcessObserved),
                     Task::perform(
                         async { ghost_reforged::battlenet::state() },

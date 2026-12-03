@@ -1,45 +1,57 @@
-//! The game's custom game list (`GetGameList` → `GameList`), read only.
+//! Custom game list from wc3stats.com (`GET https://api.wc3stats.com/gamelist`), plus
+//! loose "same map" matching and keyword matching for room alerts.
 //!
-//! Only `id`, `region`, `currentPlayers` and `maxPlayers` are confirmed by the bot's
-//! own use. The name, map and host fields are read from several likely names, so an
-//! entry still shows (with a placeholder) if the game uses another one. The controller
-//! logs the field names of the first entry once per session so they can be checked.
-use serde_json::Value;
+//! The list is public and works without Warcraft III running. Response:
+//! `{"status":"OK","code":200,"body":[{"id","name","server","host","map","created",
+//!  "uptime","slotsTaken","slotsTotal",…}]}`.
+use serde::Deserialize;
+
+pub const GAME_LIST_URL: &str = "https://api.wc3stats.com/gamelist";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedGame {
     pub id: u64,
     /// Room name as typed by its host ("ds mixx", "Direct Strike #12").
     pub name: String,
-    /// Map file name without folders or extension, when the game reports it.
+    /// Map file name without folders or extension.
     pub map: String,
     pub host: String,
+    /// "eu", "us", "kr" …
     pub region: String,
     pub players: u32,
     pub max_players: u32,
+    /// Seconds the room has been open, as reported by wc3stats.
+    pub uptime: Option<u64>,
+    /// Unix time the room was created.
+    pub created: Option<u64>,
+    /// Map preview picture URL, when wc3stats has one (usually none).
+    pub thumbnail: Option<String>,
+    /// Blizzard's own (official) game.
+    pub official: bool,
 }
 
-const NAME_KEYS: &[&str] = &["name", "gameName", "lobbyName", "title"];
-const MAP_KEYS: &[&str] = &["mapName", "mapFile", "mapPath", "map", "mapFilename", "filename"];
-const HOST_KEYS: &[&str] = &["host", "hostName", "hostBattleTag", "owner", "creator"];
-
-fn first_text(game: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| match &game[*key] {
-            Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
-            // Some builds nest the map: {"map": {"name": …}}.
-            Value::Object(inner) => ["name", "fileName", "path"]
-                .iter()
-                .find_map(|k| inner.get(*k).and_then(Value::as_str))
-                .filter(|t| !t.trim().is_empty())
-                .map(|t| t.trim().to_owned()),
-            _ => None,
-        })
-        .unwrap_or_default()
+#[derive(Deserialize)]
+struct Response {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    body: Option<Vec<serde_json::Value>>,
 }
 
-fn number(game: &Value, key: &str) -> u32 {
-    game[key].as_u64().map_or(0, |n| n.min(u64::from(u32::MAX)) as u32)
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Entry {
+    id: u64,
+    name: String,
+    server: String,
+    host: String,
+    map: String,
+    uptime: Option<u64>,
+    created: Option<u64>,
+    thumbnail: Option<String>,
+    is_official: bool,
+    slots_taken: u32,
+    slots_total: u32,
 }
 
 /// Map file name only: "Maps/Download/Direct Strike 6.5.13f.w3x" → "Direct Strike 6.5.13f".
@@ -53,32 +65,33 @@ fn map_title(raw: &str) -> String {
     }
 }
 
-/// The games in a `GameList` payload. `None` when the payload has no `games` array.
-pub fn parse(payload: &Value) -> Option<Vec<ListedGame>> {
-    let games = payload["games"].as_array()?;
-    Some(
-        games
-            .iter()
-            .filter(|game| game.is_object())
-            .map(|game| ListedGame {
-                id: game["id"].as_u64().unwrap_or(0),
-                name: first_text(game, NAME_KEYS),
-                map: map_title(&first_text(game, MAP_KEYS)),
-                host: first_text(game, HOST_KEYS),
-                region: game["region"].as_str().unwrap_or("").to_owned(),
-                players: number(game, "currentPlayers"),
-                max_players: number(game, "maxPlayers"),
-            })
-            .collect(),
-    )
-}
-
-/// Field names of the first listed game, sorted (for the one-time diagnostic line).
-pub fn field_names(payload: &Value) -> Option<String> {
-    let first = payload["games"].as_array()?.first()?.as_object()?;
-    let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    Some(keys.join(", "))
+/// Parses a wc3stats game list. One malformed entry is skipped, not the whole list.
+pub fn parse_wc3stats(bytes: &[u8]) -> Result<Vec<ListedGame>, String> {
+    let response: Response = serde_json::from_slice(bytes).map_err(|error| {
+        format!("Unexpected game list answer ({:?} error at line {}).", error.classify(), error.line())
+    })?;
+    if !response.status.is_empty() && !response.status.eq_ignore_ascii_case("ok") {
+        return Err(format!("The game list service answered \"{}\".", response.status));
+    }
+    let body = response.body.ok_or("The game list answer has no games.")?;
+    Ok(body
+        .into_iter()
+        .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
+        .filter(|entry| entry.id > 0)
+        .map(|entry| ListedGame {
+            id: entry.id,
+            name: entry.name.trim().to_owned(),
+            map: map_title(entry.map.trim()),
+            host: entry.host.trim().to_owned(),
+            region: entry.server.to_uppercase(),
+            players: entry.slots_taken,
+            max_players: entry.slots_total,
+            uptime: entry.uptime,
+            created: entry.created.filter(|t| *t > 0),
+            thumbnail: entry.thumbnail.filter(|u| u.starts_with("https://")),
+            official: entry.is_official,
+        })
+        .collect())
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -125,10 +138,41 @@ pub fn similar(game: &ListedGame, family: &[String]) -> bool {
     false
 }
 
+/// Alert keywords from "ds, direct strike, legion": comma or newline separated,
+/// lower case, blanks dropped, at most 20.
+pub fn keywords(text: &str) -> Vec<String> {
+    text.split([',', ';', '\n'])
+        .map(|k| k.trim().to_lowercase())
+        .filter(|k| !k.is_empty())
+        .take(20)
+        .collect()
+}
+
+/// The first keyword that matches the room name, map or host.
+/// A keyword of one short word (up to 3 letters, e.g. "ds") must be a whole word,
+/// so "ds" matches "ds mixx" and "[DS] 3v3" but not "Kids TD" or "Odds".
+/// Longer keywords match anywhere, ignoring spaces and symbols:
+/// "direct strike" matches "DirectStrike_v7" and "Direct Strike #12".
+pub fn keyword_match<'a>(game: &ListedGame, keys: &'a [String]) -> Option<&'a str> {
+    let fields = [game.name.as_str(), game.map.as_str(), game.host.as_str()];
+    keys.iter()
+        .find(|key| {
+            let key_words = words(key);
+            if key_words.is_empty() {
+                return false;
+            }
+            if key_words.len() == 1 && key_words[0].chars().count() <= 3 {
+                return fields.iter().any(|f| words(f).contains(&key_words[0]));
+            }
+            let needle = key_words.concat();
+            fields.iter().any(|f| words(f).concat().contains(&needle))
+        })
+        .map(String::as_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn game(name: &str, map: &str) -> ListedGame {
         ListedGame {
@@ -139,30 +183,48 @@ mod tests {
             region: "EU".into(),
             players: 1,
             max_players: 6,
+            uptime: None,
+            created: None,
+            thumbnail: None,
+            official: false,
         }
     }
 
     #[test]
-    fn parses_known_and_likely_fields_and_tolerates_missing_ones() {
-        let payload = json!({"games":[
-            {"id":42,"region":"EU","currentPlayers":3,"maxPlayers":6,
-             "name":"ds mixx","mapFile":"Maps/Download/Direct Strike 6.5.13f.w3x","host":"Bob#1"},
-            {"id":7,"region":"US","currentPlayers":1,"maxPlayers":12,
-             "gameName":"LTD","map":{"name":"Legion TD 11.5.w3x"}},
-            {"id":8},
-            "not a game"
-        ]});
-        let games = parse(&payload).unwrap();
-        assert_eq!(games.len(), 3);
-        assert_eq!(games[0].name, "ds mixx");
-        assert_eq!(games[0].map, "Direct Strike 6.5.13f");
-        assert_eq!(games[0].host, "Bob#1");
-        assert_eq!((games[0].players, games[0].max_players), (3, 6));
-        assert_eq!(games[1].name, "LTD");
-        assert_eq!(games[1].map, "Legion TD 11.5");
-        assert_eq!(games[2], ListedGame { id: 8, name: String::new(), map: String::new(), host: String::new(), region: String::new(), players: 0, max_players: 0 });
-        assert!(parse(&json!({})).is_none());
-        assert_eq!(field_names(&payload).unwrap(), "currentPlayers, host, id, mapFile, maxPlayers, name, region");
+    fn parses_the_wc3stats_list() {
+        let bytes = br#"{"status":"OK","code":200,"queryTime":0.0011,"body":[
+          {"id":44733559,"name":"Warcraft Maul Reim Blitz #13","hash":"71c4","server":"eu",
+           "host":"MaulBotB#2820","map":"Warcraft Maul Reimagined Beta14.1 5.0.0.w3x",
+           "created":1795760790,"firstSeen":1795760792,"isOfficial":false,"uptime":568235,
+           "slotsTaken":1,"slotsTotal":14,"thumbnail":null},
+          {"id":46695375,"name":"Choicy","server":"eu","host":"HeliosMagno#1305",
+           "map":"Anime Choice Arena V0.34B.w3x","uptime":2067,"slotsTaken":9,"slotsTotal":10},
+          {"id":"bad"},
+          {"name":"no id"}
+        ]}"#;
+        let games = parse_wc3stats(bytes).unwrap();
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].id, 44733559);
+        assert_eq!(games[0].name, "Warcraft Maul Reim Blitz #13");
+        assert_eq!(games[0].map, "Warcraft Maul Reimagined Beta14.1 5.0.0");
+        assert_eq!(games[0].host, "MaulBotB#2820");
+        assert_eq!(games[0].region, "EU");
+        assert_eq!((games[0].players, games[0].max_players), (1, 14));
+        assert_eq!(games[1].uptime, Some(2067));
+        assert_eq!(games[0].created, Some(1795760790));
+        assert_eq!(games[0].thumbnail, None);
+        assert!(!games[0].official);
+        let eight = parse_wc3stats(br#"{"status":"OK","body":[{"id":46700199,"name":"EIGHT SPIRES PVP TD",
+          "hash":"b780","server":"eu","host":"abdushaw#2151","map":"Eight Spires v0.98d.w3x",
+          "created":1796328562,"firstSeen":1796328562,"isOfficial":false,"uptime":463,
+          "slotsTaken":1,"slotsTotal":16,"thumbnail":"http://insecure/x.png"}]}"#).unwrap();
+        assert_eq!(eight[0].map, "Eight Spires v0.98d");
+        assert_eq!((eight[0].players, eight[0].max_players, eight[0].uptime), (1, 16, Some(463)));
+        assert_eq!(eight[0].thumbnail, None, "only https pictures are loaded");
+        assert!(parse_wc3stats(br#"{"status":"ERROR","body":[]}"#).is_err());
+        assert!(parse_wc3stats(br#"{"status":"OK"}"#).is_err());
+        assert!(parse_wc3stats(b"<html>").is_err());
+        assert!(parse_wc3stats(br#"{"status":"OK","body":[]}"#).unwrap().is_empty());
     }
 
     #[test]
@@ -184,9 +246,204 @@ mod tests {
         assert!(!similar(&game("dsx tower", ""), &ds));
         assert!(!similar(&game("Legion TD", "Legion TD 11.5"), &ds));
         assert!(!similar(&game("ds", ""), &[]));
-        // One-word families never match by initials.
         let footies = map_family("Footmen.w3x");
         assert!(!similar(&game("f", ""), &footies));
         assert!(similar(&game("FOOTMEN FRENZY", ""), &footies));
+    }
+
+    #[test]
+    fn keywords_match_whole_short_words_and_loose_long_ones() {
+        let keys = keywords(" DS , direct strike;; ,legion\n");
+        assert_eq!(keys, ["ds", "direct strike", "legion"]);
+        assert_eq!(keyword_match(&game("ds mixx", ""), &keys), Some("ds"));
+        assert_eq!(keyword_match(&game("[DS] 3v3", ""), &keys), Some("ds"));
+        assert_eq!(keyword_match(&game("Kids TD", "Odds 1.0"), &keys), None);
+        assert_eq!(keyword_match(&game("fun", "DirectStrike_v7"), &keys), Some("direct strike"));
+        assert_eq!(keyword_match(&game("LEGIONTD pro", ""), &keys), Some("legion"));
+        let mut by_host = game("x", "y");
+        by_host.host = "DsHostBot#1".into();
+        assert_eq!(keyword_match(&by_host, &keywords("dshostbot")), Some("dshostbot"));
+        assert_eq!(keyword_match(&game("ds", ""), &[]), None);
+        assert_eq!(keywords(&"a,".repeat(50)).len(), 20);
+    }
+}
+
+pub fn game_detail_url(id: u64) -> String {
+    format!("{GAME_LIST_URL}/{id}")
+}
+
+/// One slot from a room's details, when wc3stats lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailSlot {
+    /// Team or force name ("Team 1", "Unassigned"); empty when not given.
+    pub team: String,
+    /// Player name, or empty for an open/unknown slot.
+    pub player: String,
+}
+
+/// `GET /gamelist/{id}`: more about one room. Every field is optional, so a change on
+/// wc3stats' side only hides that line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameDetail {
+    pub host: String,
+    pub clan: String,
+    pub map_name: String,
+    /// Folder inside Maps, e.g. "Download/ANDRPG".
+    pub map_folder: String,
+    pub map_version: String,
+    pub checksum: String,
+    pub sha1: String,
+    pub thumbnail: Option<String>,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub slots: Vec<DetailSlot>,
+}
+
+fn text_at(value: &serde_json::Value, path: &[&str]) -> String {
+    let mut v = value;
+    for key in path {
+        v = &v[*key];
+    }
+    match v {
+        serde_json::Value::String(s) => s.trim().to_owned(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn player_name(slot: &serde_json::Value) -> String {
+    for key in ["battleTag", "name", "player", "playerName"] {
+        match &slot[key] {
+            serde_json::Value::String(s) if !s.trim().is_empty() => return s.trim().to_owned(),
+            serde_json::Value::Object(_) => {
+                let inner = player_name(&slot[key]);
+                if !inner.is_empty() {
+                    return inner;
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+/// "2026-12-03T20:36:13+00:00" → "2026-12-03 20:36 UTC".
+fn short_time(raw: &str) -> String {
+    if raw.len() >= 16 && raw.as_bytes()[10] == b'T' {
+        let utc = raw.ends_with("+00:00") || raw.ends_with('Z');
+        format!("{} {}{}", &raw[..10], &raw[11..16], if utc { " UTC" } else { "" })
+    } else {
+        raw.to_owned()
+    }
+}
+
+pub fn parse_detail(bytes: &[u8]) -> Result<GameDetail, String> {
+    let response: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+        format!("Unexpected room details ({:?} error at line {}).", error.classify(), error.line())
+    })?;
+    let status = response["status"].as_str().unwrap_or("");
+    if !status.is_empty() && !status.eq_ignore_ascii_case("ok") {
+        return Err(format!("wc3stats answered \"{status}\" for this room."));
+    }
+    let body = &response["body"];
+    if !body.is_object() {
+        return Err("The room details are empty (the room may have closed).".into());
+    }
+    let map = &body["map"];
+    let path = text_at(map, &["path"]).replace('\\', "/");
+    let folder = path
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.strip_prefix("Maps/").or(dir.strip_prefix("Maps")).unwrap_or(dir).trim_matches('/').to_owned())
+        .unwrap_or_default();
+    let mut map_name = text_at(map, &["name"]);
+    if map_name.is_empty() {
+        map_name = map_title(path.rsplit('/').next().unwrap_or(""));
+    }
+    let host = match &body["host"] {
+        serde_json::Value::String(s) => s.trim().to_owned(),
+        h => {
+            let tag = text_at(h, &["battleTag"]);
+            if tag.is_empty() { text_at(h, &["name"]) } else { tag }
+        }
+    };
+    // Slots: from forces [{name, slots|players: [...]}] or a flat slots/players list.
+    let mut slots = Vec::new();
+    if let Some(forces) = map["forces"].as_array().or(body["forces"].as_array()) {
+        for force in forces {
+            let team = text_at(force, &["name"]);
+            for key in ["slots", "players"] {
+                for slot in force[key].as_array().into_iter().flatten() {
+                    slots.push(DetailSlot { team: team.clone(), player: player_name(slot) });
+                }
+            }
+        }
+    }
+    if slots.is_empty() {
+        for key in ["slots", "players"] {
+            for slot in body[key].as_array().into_iter().flatten() {
+                slots.push(DetailSlot { team: text_at(slot, &["team"]), player: player_name(slot) });
+            }
+        }
+    }
+    slots.truncate(24);
+    Ok(GameDetail {
+        clan: text_at(&body["host"], &["clan"]),
+        host,
+        map_name,
+        map_folder: folder,
+        map_version: text_at(map, &["version"]),
+        checksum: text_at(map, &["checksum"]),
+        sha1: text_at(map, &["sha1"]),
+        thumbnail: map["thumbnail"].as_str().filter(|u| u.starts_with("https://")).map(str::to_owned),
+        created_at: short_time(&text_at(body, &["createdAt"])),
+        last_seen_at: short_time(&text_at(body, &["lastObservedAt"])),
+        slots,
+    })
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_room_details() {
+        let bytes = br#"{"status":"OK","code":200,"queryTime":0.3594,"body":{
+          "createdAt":"2026-12-03T20:36:13+00:00","firstObservedAt":"2026-12-03T20:36:19+00:00",
+          "host":{"battleTag":"Personae#31997","clan":null,"discriminator":31997,"name":"Personae","portraitId":null},
+          "id":46705321,"lastObservedAt":"2026-12-03T20:36:19+00:00",
+          "map":{"checksum":"3314284638","fileId":44651915,"forces":[],"name":"AND_RPG_re_0.5_fix2",
+            "normalizedName":"AND_RPG_re_0.5_fix2","path":"Maps\/Download\/ANDRPG\/AND_RPG_re_0.5_fix2.w3x",
+            "sha1":"ee3e5eec02e635dcf038921f94aaa164479d414d","thumbnail":null,"version":null}}}"#;
+        let d = parse_detail(bytes).unwrap();
+        assert_eq!(d.host, "Personae#31997");
+        assert_eq!(d.clan, "");
+        assert_eq!(d.map_name, "AND_RPG_re_0.5_fix2");
+        assert_eq!(d.map_folder, "Download/ANDRPG");
+        assert_eq!(d.map_version, "");
+        assert_eq!(d.checksum, "3314284638");
+        assert_eq!(d.thumbnail, None);
+        assert_eq!(d.created_at, "2026-12-03 20:36 UTC");
+        assert!(d.slots.is_empty());
+        assert_eq!(game_detail_url(46705321), "https://api.wc3stats.com/gamelist/46705321");
+    }
+
+    #[test]
+    fn reads_slots_from_forces_or_a_flat_list_and_refuses_errors() {
+        let forces = br#"{"status":"OK","body":{"map":{"forces":[
+          {"name":"Team 1","slots":[{"player":{"battleTag":"A#1"}},{"name":""}]},
+          {"name":"Team 2","players":[{"battleTag":"B#2"}]}]}}}"#;
+        let d = parse_detail(forces).unwrap();
+        assert_eq!(d.slots, [
+            DetailSlot { team: "Team 1".into(), player: "A#1".into() },
+            DetailSlot { team: "Team 1".into(), player: String::new() },
+            DetailSlot { team: "Team 2".into(), player: "B#2".into() },
+        ]);
+        let flat = br#"{"status":"OK","body":{"host":"Bob#1","slots":[{"name":"C#3","team":"1"}]}}"#;
+        let d = parse_detail(flat).unwrap();
+        assert_eq!(d.host, "Bob#1");
+        assert_eq!(d.slots[0].player, "C#3");
+        assert!(parse_detail(br#"{"status":"ERROR","body":null}"#).is_err());
+        assert!(parse_detail(br#"{"status":"OK","body":null}"#).is_err());
+        assert!(parse_detail(b"<html>").is_err());
     }
 }

@@ -5,7 +5,8 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
     },
     thread,
 };
@@ -16,6 +17,38 @@ use windows_sys::Win32::{
 };
 
 const CALLBACK: u32 = WM_APP + 11;
+/// Posted to the tray window to show the pending notification.
+const SHOW_BALLOON: u32 = WM_APP + 12;
+
+/// The tray window (0 = none), so other threads can post a notification.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static BALLOON: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Shows a Windows notification from the tray icon. Returns false when there is no
+/// tray icon. A newer call replaces one not shown yet. Clicking it opens the bot.
+pub fn balloon(title: &str, body: &str) -> bool {
+    let window = WINDOW.load(Ordering::SeqCst);
+    if window == 0 {
+        return false;
+    }
+    *BALLOON.lock().unwrap_or_else(|e| e.into_inner()) = Some((title.to_owned(), body.to_owned()));
+    unsafe { PostMessageW(window as HWND, SHOW_BALLOON, 0, 0) != 0 }
+}
+
+fn copy_text(destination: &mut [u16], text: &str) {
+    // Leave room for the terminating zero; cut on a character boundary.
+    let mut units = Vec::new();
+    for ch in text.chars() {
+        let mut buffer = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buffer);
+        if units.len() + encoded.len() >= destination.len() {
+            break;
+        }
+        units.extend_from_slice(encoded);
+    }
+    destination.fill(0);
+    destination[..units.len()].copy_from_slice(&units);
+}
 const OPEN: usize = 1;
 const QUIT: usize = 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -96,6 +129,7 @@ pub fn start(events: UnboundedSender<Event>) -> Guard {
             );
             if !window.is_null() {
                 id.store(GetCurrentThreadId(), Ordering::SeqCst);
+                WINDOW.store(window as isize, Ordering::SeqCst);
                 state.add(window);
                 let mut message: MSG = zeroed();
                 while !stop.load(Ordering::SeqCst)
@@ -103,6 +137,7 @@ pub fn start(events: UnboundedSender<Event>) -> Guard {
                 {
                     DispatchMessageW(&message);
                 }
+                WINDOW.store(0, Ordering::SeqCst);
                 Shell_NotifyIconW(NIM_DELETE, &state.data(window));
                 DestroyWindow(window);
             } else {
@@ -183,6 +218,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 (*pointer).add(window);
                 return 0;
             }
+            if message == SHOW_BALLOON {
+                let pending = BALLOON.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some((title, body)) = pending
+                    && (*pointer).available
+                {
+                    let mut data = (*pointer).data(window);
+                    data.uFlags = NIF_INFO;
+                    copy_text(&mut data.szInfoTitle, &title);
+                    copy_text(&mut data.szInfo, &body);
+                    // The bot plays its own alert sound.
+                    data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+                    Shell_NotifyIconW(NIM_MODIFY, &data);
+                }
+                return 0;
+            }
             if message == WM_COMMAND && l == 0 {
                 if let Some(event) = menu_event(w & 0xffff) {
                     let _ = (*pointer).events.unbounded_send(event);
@@ -191,7 +241,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             if message == CALLBACK {
                 match l as u32 & 0xffff {
-                    NIN_SELECT | NIN_KEYSELECT => {
+                    NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => {
                         let _ = (*pointer).events.unbounded_send(Event::Open);
                     }
                     WM_CONTEXTMENU => {
