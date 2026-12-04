@@ -38,6 +38,8 @@ const DOWNLOAD_SECONDS: u64 = 300;
 const PROBE_SECONDS: u64 = 5;
 /// Seconds to wait for Battle.net online confirmation after asking for it.
 const ONLINE_SECONDS: u64 = 45;
+/// Time to find the requested room in the native list after sign-in.
+const LISTING_SECONDS: u64 = 30;
 /// Seconds to start Warcraft III through Battle.net.
 const LAUNCH_SECONDS: u64 = 150;
 
@@ -95,6 +97,8 @@ enum Stage {
 struct Attempt {
     target: JoinTarget,
     stage: Stage,
+    listing_since: Option<u64>,
+    room_listed: bool,
 }
 
 /// Decisions for one connection to the game. Pure: driven by events and a clock.
@@ -131,7 +135,11 @@ impl Flow {
                 attempt: None,
                 last_probe: now,
             },
-            vec![Command::empty("SendGameLobbySetup"), Command::empty("GetGameList")],
+            vec![
+                Command::empty("SendGameLobbySetup"),
+                Command::empty("SendGameListing"),
+                Command::empty("GetGameList"),
+            ],
         )
     }
 
@@ -165,7 +173,7 @@ impl Flow {
                 permanent: false,
             });
         }
-        self.attempt = Some(Attempt { target, stage: Stage::Ready(now) });
+        self.attempt = Some(Attempt { target, stage: Stage::Ready(now), listing_since: None, room_listed: false });
         let (commands, more) = self.advance(now);
         events.extend(more);
         (commands, events)
@@ -217,6 +225,20 @@ impl Flow {
                 {
                     self.provider = Provider::Ready;
                 }
+                if self.provider == Provider::Ready
+                    && let Some(attempt) = &mut self.attempt
+                    && matches!(attempt.stage, Stage::Ready(_))
+                    && attempt.listing_since.is_some()
+                {
+                    // The wc3stats ID is not a native game ID. Match the exact name
+                    // used by JoinGameByGameName, not an unrelated online listing.
+                    attempt.room_listed = payload["games"].as_array().is_some_and(|games| {
+                        games.iter().any(|game| {
+                            game["name"].as_str() == Some(attempt.target.room.as_str())
+                                && game["id"].as_u64().is_some_and(|id| id > 0)
+                        })
+                    });
+                }
             }
             "OnNetProviderChanged" | "OnNetProviderInitialized" => {
                 match protocol::bnet_confirmation(event) {
@@ -225,6 +247,10 @@ impl Flow {
                     // be transient during startup. Only LoggedOut proves sign-out.
                     Some(false) if self.provider == Provider::Ready => {
                         self.provider = Provider::Unknown;
+                        if let Some(attempt) = &mut self.attempt {
+                            attempt.listing_since = None;
+                            attempt.room_listed = false;
+                        }
                     }
                     _ => {}
                 }
@@ -292,7 +318,9 @@ impl Flow {
                     return (commands, events);
                 }
                 if now.saturating_sub(since) >= READY_SECONDS {
-                    let reason = if self.menu_seen {
+                    let reason = if attempt.listing_since.is_some() {
+                        "Warcraft III did not list this room. Open Multiplayer > Custom Games, then retry Join if the room is still present."
+                    } else if self.menu_seen {
                         "Battle.net did not come online in time."
                     } else {
                         "Warcraft III did not reach its menu in time (in a match or still loading?)."
@@ -308,12 +336,34 @@ impl Flow {
                     return (commands, events);
                 }
                 match self.provider {
-                    Provider::Ready => {
+                    Provider::Ready if attempt.room_listed => {
                         let room = attempt.target.room.clone();
                         attempt.stage = Stage::Sent(now);
                         commands.push(join_command(&room));
                         events.push(JoinEvent::Status(format!("Joining \"{room}\"…")));
                     }
+                    Provider::Ready => match attempt.listing_since {
+                        None => {
+                            attempt.listing_since = Some(now);
+                            self.last_probe = now;
+                            commands.push(Command::empty("SendGameListing"));
+                            commands.push(Command::empty("GetGameList"));
+                            events.push(JoinEvent::Status(
+                                "Signed in. Waiting for the room in Warcraft III's Custom Games list...".into(),
+                            ));
+                        }
+                        Some(at) if now.saturating_sub(at) >= LISTING_SECONDS => {
+                            events.push(self.fail(
+                                "Warcraft III did not list this room. Open Multiplayer > Custom Games, then retry Join if the room is still present.",
+                                false,
+                            ));
+                        }
+                        Some(_) if now.saturating_sub(self.last_probe) >= PROBE_SECONDS => {
+                            self.last_probe = now;
+                            commands.push(Command::empty("GetGameList"));
+                        }
+                        _ => {}
+                    },
                     Provider::Unknown => {
                         self.provider = Provider::Initializing(now);
                         self.last_probe = now;
@@ -599,7 +649,7 @@ mod tests {
     }
 
     fn online_list() -> Value {
-        ev("GameList", json!({"games":[{"id":1,"region":"eu","currentPlayers":1,"maxPlayers":6}]}))
+        ev("GameList", json!({"games":[{"id":1,"name":"ds mixx","region":"eu","currentPlayers":1,"maxPlayers":6}]}))
     }
 
     fn lobby(name: &str, host: bool) -> Value {
@@ -611,10 +661,14 @@ mod tests {
     #[test]
     fn joins_only_after_menu_and_online_evidence() {
         let (mut flow, first) = Flow::new(false, 0);
-        assert_eq!(names(&first), ["SendGameLobbySetup", "GetGameList"]);
+        assert_eq!(names(&first), ["SendGameLobbySetup", "SendGameListing", "GetGameList"]);
         let (commands, _) = flow.request(target(), 0);
         assert!(commands.is_empty(), "no menu evidence yet");
-        let (commands, events) = flow.on_event(&online_list(), 1);
+        assert_eq!(names(&flow.on_event(&online_list(), 1).0), ["SendGameListing", "GetGameList"]);
+        let mut unrelated = online_list();
+        unrelated["payload"]["games"][0]["name"] = json!("another room");
+        assert!(flow.on_event(&unrelated, 1).0.is_empty());
+        let (commands, events) = flow.on_event(&online_list(), 2);
         assert_eq!(names(&commands), ["JoinGameByGameName"]);
         assert_eq!(commands[0].payload["gameName"], "ds mixx");
         assert_eq!(commands[0].payload["gamePass"], "");
@@ -634,7 +688,8 @@ mod tests {
             let (commands, _) = flow.on_event(&list, 1);
             assert_eq!(names(&commands), ["InitializeNetProvider"]);
             let (commands, _) = flow.on_event(&ev("OnNetProviderInitialized", json!({"message":{"isOnline":true}})), 2);
-            assert_eq!(names(&commands), ["JoinGameByGameName"]);
+            assert_eq!(names(&commands), ["SendGameListing", "GetGameList"]);
+            assert_eq!(names(&flow.on_event(&online_list(), 3).0), ["JoinGameByGameName"]);
         }
         let (mut flow, _) = Flow::new(false, 0);
         flow.request(target(), 0);
@@ -654,8 +709,9 @@ mod tests {
             assert!(commands.is_empty() && events.is_empty());
             assert_eq!(names(&flow.tick(1 + PROBE_SECONDS).0), ["GetGameList"]);
             assert!(flow.on_event(&ev("GameList", json!({"games":[]})), 7).0.is_empty());
-            assert_eq!(names(&flow.on_event(&online_list(), 8).0), ["JoinGameByGameName"]);
-            assert!(flow.on_event(&online_list(), 9).0.is_empty(), "do not send a second join");
+            assert_eq!(names(&flow.on_event(&online_list(), 8).0), ["SendGameListing", "GetGameList"]);
+            assert_eq!(names(&flow.on_event(&online_list(), 9).0), ["JoinGameByGameName"]);
+            assert!(flow.on_event(&online_list(), 10).0.is_empty(), "do not send a second join");
         }
     }
 
@@ -676,7 +732,20 @@ mod tests {
         // Back at the menu: allowed again.
         flow.on_event(&ev("SetGlueScreen", json!({"screen":"MAIN_MENU"})), 3);
         let (commands, _) = flow.request(target(), 4);
-        assert_eq!(names(&commands), ["JoinGameByGameName"]);
+        assert_eq!(names(&commands), ["SendGameListing", "GetGameList"]);
+        assert_eq!(names(&flow.on_event(&online_list(), 5).0), ["JoinGameByGameName"]);
+    }
+
+    #[test]
+    fn signed_in_without_the_room_times_out_without_joining() {
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&online_list(), 0);
+        flow.request(target(), 0);
+        assert!(flow.on_event(&ev("GameList", json!({"games":[]})), 1).0.is_empty());
+        assert_eq!(names(&flow.tick(PROBE_SECONDS).0), ["GetGameList"]);
+        let (commands, events) = flow.tick(LISTING_SECONDS);
+        assert!(commands.is_empty());
+        assert!(matches!(&events[0], JoinEvent::Failed { reason, .. } if reason.contains("did not list")));
     }
 
     #[test]
@@ -700,6 +769,7 @@ mod tests {
             let (mut flow, _) = Flow::new(false, 0);
             flow.on_event(&online_list(), 0);
             flow.request(target(), 0);
+            assert_eq!(names(&flow.on_event(&online_list(), 0).0), ["JoinGameByGameName"]);
             if kind == "FailDownloadModal" {
                 flow.on_event(&ev("ShowDownloadModal", json!({})), 1);
             }
@@ -711,12 +781,14 @@ mod tests {
         let (mut flow, _) = Flow::new(false, 0);
         flow.on_event(&online_list(), 0);
         flow.request(target(), 0);
+        assert_eq!(names(&flow.on_event(&online_list(), 0).0), ["JoinGameByGameName"]);
         assert!(flow.tick(ANSWER_SECONDS - 1).1.is_empty());
         assert!(matches!(&flow.tick(ANSWER_SECONDS).1[0], JoinEvent::Failed { .. }));
         // A download extends the wait.
         let (mut flow, _) = Flow::new(false, 0);
         flow.on_event(&online_list(), 0);
         flow.request(target(), 0);
+        assert_eq!(names(&flow.on_event(&online_list(), 0).0), ["JoinGameByGameName"]);
         flow.on_event(&ev("ProgressDownloadModal", json!({})), 1);
         assert!(flow.tick(60).1.is_empty());
         assert!(flow.joining());

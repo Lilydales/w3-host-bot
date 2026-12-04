@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.3 - 2026-12-04
+
+### Fixed
+- Join uses the same native listing setup as Host. After Battle.net is ready, Join requests a fresh list and waits for the selected room before sending the join command.
+- If the room does not appear, Join times out with a Custom Games fallback instead of sending a premature request. Host and screen navigation are unchanged.
+
 ## 0.57.2 - 2026-12-04
 
 ### Fixed
