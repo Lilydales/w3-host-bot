@@ -66,10 +66,11 @@ mod tests {
         // After the counter wrapped (2 digits: 99 → 1), the lobby before 1 is 99.
         config.counter_digits = 2;
         config.first_number = 1;
+        // (The lobby is still on the second map, "another.w3x", so its map index is 1.)
         lobby.lobby_name = "Test #99".into();
-        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 0)));
+        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 1)));
         // A name the game reports without its colour codes is still ours.
         config.lobby_name = "|cffFF0303Test|r #{n}".into();
-        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 0)));
+        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 1)));
     }
 }

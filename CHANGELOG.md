@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.1 - 2026-12-04
+
+### Fixed
+- Test build: a 0.57.0 recovery test expected map index 0 for a lobby that was still on the second map (index 1). The code was right; only the test's expectation was wrong.
+
 ## 0.57.0 - 2026-12-04
 
 ### Added
