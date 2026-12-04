@@ -42,6 +42,8 @@ const PROBE_SECONDS: u64 = 5;
 const ONLINE_SECONDS: u64 = 45;
 /// Time to find the requested room in the native list after sign-in.
 const LISTING_SECONDS: u64 = 30;
+/// Native list absence does not prove a public room closed.
+pub const ROOM_NOT_LISTED: &str = "Warcraft III did not list this room.";
 /// Seconds to start Warcraft III through Battle.net.
 const LAUNCH_SECONDS: u64 = 150;
 
@@ -335,7 +337,7 @@ impl Flow {
                 }
                 if now.saturating_sub(since) >= READY_SECONDS {
                     let reason = if attempt.listing_since.is_some() {
-                        "Warcraft III did not list this room. Open Multiplayer > Custom Games, then retry Join if the room is still present."
+                        ROOM_NOT_LISTED
                     } else if self.menu_seen {
                         "Battle.net did not come online in time."
                     } else {
@@ -370,7 +372,7 @@ impl Flow {
                         }
                         Some(at) if now.saturating_sub(at) >= LISTING_SECONDS => {
                             events.push(self.fail(
-                                "Warcraft III did not list this room. Open Multiplayer > Custom Games, then retry Join if the room is still present.",
+                                ROOM_NOT_LISTED,
                                 false,
                             ));
                         }

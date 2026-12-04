@@ -267,6 +267,10 @@ pub struct GameListState {
     pub place: Place,
     /// Join in progress: (room id, room name, started by auto-join).
     pub attempt: Option<(u64, String, bool)>,
+    /// A manual Join click waits for the next successful list refresh.
+    pending_join: Option<(u64, String)>,
+    /// A native-list timeout is checked against wc3stats before reporting it.
+    recheck: Option<(u64, String, String)>,
     /// Rooms auto-join already tried (or you joined); never picked again this session.
     tried: HashSet<u64>,
     pub join_note: Option<String>,
@@ -388,7 +392,7 @@ impl App {
         } else {
             Task::none()
         };
-        let list = if self.game_list.due(self.game_tab_open()) {
+        let list = if (self.game_list.recheck.is_some() && !self.game_list.fetching) || self.game_list.due(self.game_tab_open()) {
             self.start_game_list_fetch()
         } else {
             Task::none()
@@ -477,13 +481,13 @@ impl App {
                 Some(fetch)
             }
             Message::GameListJoin(id) => {
-                let id = *id;
-                if self.worker.is_some() {
-                    self.game_list.join_note = Some("Stop hosting to join a room.".into());
-                } else if self.game_list.attempt.is_none()
-                    && let Some(game) = self.game_list.games.iter().find(|g| g.id == id).cloned()
+                if self.worker.is_none()
+                    && let Some(game) = self.game_list.games.iter().find(|g| g.id == *id)
+                    && app_join_allowed(&self.game_list, game).is_ok()
                 {
-                    self.start_join(&game, false, "");
+                    self.game_list.pending_join = Some((game.id, game.name.clone()));
+                    self.game_list.join_note = Some("Checking if the room is still available…".into());
+                    return Some(self.start_game_list_fetch());
                 }
                 Some(Task::none())
             }
@@ -525,6 +529,22 @@ impl App {
                             self.log("Game list · wc3stats.com is reachable again");
                         }
                         self.announce_rooms(&found);
+                        if let Some((id, room, reason)) = self.game_list.recheck.take() {
+                            let message = match available_room(games, id) {
+                                Ok(_) => format!("{reason} It still appears on wc3stats. Check Multiplayer > Custom Games and retry if the room is visible there."),
+                                Err(status) => status.to_owned(),
+                            };
+                            self.note_join_failure(&room, &message);
+                        }
+                        if let Some((id, room)) = self.game_list.pending_join.take() {
+                            match available_room(games, id) {
+                                Ok(game) if self.worker.is_none() && app_join_allowed(&self.game_list, game).is_ok() => {
+                                    self.start_join(game, false, "");
+                                }
+                                Ok(_) => self.note_join_failure(&room, "Join is unavailable while in a lobby, match, or hosting."),
+                                Err(status) => self.note_join_failure(&room, status),
+                            }
+                        }
                         self.maybe_auto_join();
                     }
                     Err(error) => {
@@ -532,6 +552,12 @@ impl App {
                             self.record_error("Game list", error);
                         }
                         self.game_list.error = Some(error.clone());
+                        if let Some((_, room)) = self.game_list.pending_join.take() {
+                            self.note_join_failure(&room, "Could not refresh the game list. Retry when wc3stats is reachable.");
+                        }
+                        if let Some((_, room, reason)) = self.game_list.recheck.take() {
+                            self.note_join_failure(&room, &format!("{reason} The public list could not be refreshed."));
+                        }
                     }
                 }
                 Some(Task::none())
@@ -544,7 +570,8 @@ impl App {
     pub(super) fn sync_joiner(&mut self) {
         self.game_list.hosting = self.worker.is_some();
         let state = &mut self.game_list;
-        let want = self.worker.is_none() && (state.alerts.auto_join || state.attempt.is_some());
+        let want = self.worker.is_none() && (state.alerts.auto_join || state.attempt.is_some()
+            || matches!(state.place, Place::Lobby(_) | Place::InGame));
         match (want, state.joiner.is_some()) {
             (true, false) => match Joiner::start() {
                 Ok(joiner) => state.joiner = Some(joiner),
@@ -566,6 +593,8 @@ impl App {
         state.alerts.auto_join = false;
         state.joiner = None;
         state.attempt = None;
+        state.pending_join = None;
+        state.recheck = None;
         state.place = Place::default();
         state.join_note = None;
         state.hosting = true;
@@ -601,6 +630,10 @@ impl App {
         if !state.alerts.auto_join
             || self.worker.is_some()
             || state.attempt.is_some()
+            || state.pending_join.is_some()
+            || state.recheck.is_some()
+            || state.error.is_some()
+            || state.received.is_none_or(|at| at.elapsed() >= TAB_REFRESH)
             || state.joiner.is_none()
             || !matches!(state.place, Place::NoGame | Place::Menu)
             || state.next_auto.is_some_and(|at| Instant::now() < at)
@@ -614,6 +647,11 @@ impl App {
         };
         let keyword = keyword_match(&game, &keys).unwrap_or("").to_owned();
         self.start_join(&game, true, &keyword);
+    }
+
+    fn note_join_failure(&mut self, room: &str, reason: &str) {
+        self.game_list.join_note = Some(format!("Could not join \"{room}\": {reason}"));
+        self.record_error("Join", &format!("could not join \"{room}\": {reason}"));
     }
 
     /// Joiner events, every 250 ms while it runs.
@@ -639,7 +677,13 @@ impl App {
                         self.game_list.attempt = None;
                     }
                     self.game_list.place = Place::Lobby(lobby.clone());
-                    self.game_list.join_note = Some(format!("In the lobby \"{lobby}\"."));
+                    if self.game_list.alerts.auto_join {
+                        self.game_list.alerts.auto_join = false;
+                        let directory = self.data_directory.clone();
+                        self.game_list.save(&directory);
+                        self.log("Auto-join turned off after joining. Turn it on again to find another room.");
+                    }
+                    self.game_list.join_note = None;
                     self.game_list.next_auto = Some(Instant::now() + AUTO_JOIN_PAUSE);
                     self.log_line(&format!("Joined \"{lobby}\""), true);
                     self.sound(super::sounds::Sound::RoomAlert);
@@ -652,8 +696,12 @@ impl App {
                     }
                     self.game_list.attempt = None;
                     self.game_list.next_auto = Some(Instant::now() + AUTO_JOIN_PAUSE);
-                    self.game_list.join_note = Some(format!("Could not join \"{room}\": {reason}"));
-                    self.record_error("Join", &format!("could not join \"{room}\": {reason}"));
+                    if reason == ghost_reforged::joining::ROOM_NOT_LISTED {
+                        self.game_list.recheck = Some((id, room, reason));
+                        self.game_list.join_note = Some("Rechecking if the room is still listed…".into());
+                    } else {
+                        self.note_join_failure(&room, &reason);
+                    }
                     if permanent && auto && self.game_list.alerts.auto_join {
                         self.game_list.alerts.auto_join = false;
                         let directory = self.data_directory.clone();
@@ -853,8 +901,8 @@ fn join_status(app: &App) -> String {
         return state.join_note.clone().unwrap_or_else(|| format!("Joining \"{room}\"…"));
     }
     let place = match &state.place {
-        Place::Lobby(name) => Some(format!("In the lobby \"{name}\"; auto-join waits until you leave.")),
-        Place::InGame => Some("In a match; auto-join waits until you are back at the menu.".into()),
+        Place::Lobby(name) => Some(format!("In the lobby \"{name}\".")),
+        Place::InGame => Some("In a match.".into()),
         _ => None,
     };
     if state.alerts.auto_join {
@@ -871,7 +919,7 @@ fn join_status(app: &App) -> String {
             AUTO_JOIN_REFRESH.as_secs()
         );
     }
-    state.join_note.clone().unwrap_or_default()
+    place.or_else(|| state.join_note.clone()).unwrap_or_default()
 }
 
 /// "#FF0303" → colour.
@@ -882,12 +930,21 @@ fn hex_color(hex: &str) -> Option<iced::Color> {
 
 /// Opened room: picture (or icon), full names, slots and times.
 /// Whether the Join button works for this room, or why not.
+fn available_room(games: &[ListedGame], id: u64) -> Result<&ListedGame, &'static str> {
+    let game = games.iter().find(|game| game.id == id)
+        .ok_or("The room is no longer in the refreshed game list.")?;
+    if game.max_players > 0 && game.players >= game.max_players {
+        return Err("The room is full in the refreshed game list.");
+    }
+    Ok(game)
+}
+
 fn app_join_allowed(state: &GameListState, game: &ListedGame) -> Result<(), String> {
     if state.hosting {
         return Err("Stop hosting to join a room.".into());
     }
-    if state.attempt.is_some() {
-        return Err("A join is in progress.".into());
+    if state.attempt.is_some() || state.pending_join.is_some() || state.recheck.is_some() {
+        return Err("A join or room check is in progress.".into());
     }
     match &state.place {
         Place::Lobby(name) => return Err(format!("Leave \"{name}\" first.")),
@@ -976,10 +1033,19 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
             if !detail.slots.is_empty() {
                 let mut grid = column![].spacing(2);
                 let mut team: Option<&str> = None;
+                let mut pair = row![].spacing(10).width(Fill);
+                let mut paired = 0;
                 for (index, slot) in detail.slots.iter().enumerate() {
-                    if !slot.team.is_empty() && team != Some(slot.team.as_str()) {
+                    if team != Some(slot.team.as_str()) {
+                        if paired != 0 {
+                            grid = grid.push(pair.push(iced::widget::space().width(Fill)));
+                            pair = row![].spacing(10).width(Fill);
+                            paired = 0;
+                        }
                         team = Some(slot.team.as_str());
-                        grid = grid.push(text(&slot.team).size(12).color(p::GOLD));
+                        if !slot.team.is_empty() {
+                            grid = grid.push(text(&slot.team).size(12).color(p::GOLD));
+                        }
                     }
                     let swatch: Element<'_, Message> = match slot.color.as_deref().and_then(hex_color) {
                         Some(colour) => container(iced::widget::space().width(10).height(10))
@@ -992,15 +1058,25 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
                         name = format!("{name} · {}", slot.race);
                     }
                     let shade = if slot.player.is_empty() && slot.computer.is_none() { p::MUTED } else { p::TEXT };
-                    grid = grid.push(
+                    pair = pair.push(
                         row![
                             muted(format!("{:>2}.", index + 1)).size(12).width(22),
                             swatch,
-                            text(name).size(12).color(shade),
+                            text(name).size(12).color(shade).width(Fill),
                         ]
+                        .width(Fill)
                         .spacing(6)
                         .align_y(Alignment::Center),
                     );
+                    paired += 1;
+                    if paired == 2 {
+                        grid = grid.push(pair);
+                        pair = row![].spacing(10).width(Fill);
+                        paired = 0;
+                    }
+                }
+                if paired != 0 {
+                    grid = grid.push(pair.push(iced::widget::space().width(Fill)));
                 }
                 if !detail.roster_seen_at.is_empty() {
                     grid = grid.push(muted(format!("Roster seen {}", detail.roster_seen_at)).size(11));
@@ -1307,6 +1383,15 @@ mod tests {
         quiet.update(&[], &[], &[]);
         assert!(quiet.update(&games, &[], &[]).is_empty());
         assert!(quiet.update(&games, &keys, &[]).is_empty(), "remembered while off");
+    }
+
+    #[test]
+    fn refreshed_list_checks_room_id_and_capacity() {
+        let mut game = room(7, "Public room", Some(10));
+        assert!(available_room(std::slice::from_ref(&game), 7).is_ok());
+        assert!(available_room(std::slice::from_ref(&game), 8).unwrap_err().contains("no longer"));
+        game.players = game.max_players;
+        assert!(available_room(std::slice::from_ref(&game), 7).unwrap_err().contains("full"));
     }
 
     #[test]

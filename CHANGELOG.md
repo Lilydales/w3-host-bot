@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.5 - 2026-12-05
+
+### Fixed
+- Auto-join turns off after a successful join so leaving a lobby does not start another automatic attempt. The joiner keeps watching the current lobby while auto-join is off.
+- Manual Join refreshes the public list and checks the selected room ID and capacity. If the native list cannot find that room, refresh again and distinguish a missing or full room from a room still listed by wc3stats.
+- Game list roster details show two slots per row within each team.
+
 ## 0.57.4 - 2026-12-05
 
 ### Fixed
