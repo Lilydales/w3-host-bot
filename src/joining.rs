@@ -34,6 +34,8 @@ const READY_SECONDS: u64 = 120;
 const ANSWER_SECONDS: u64 = 25;
 /// Seconds allowed for a map download started by the join.
 const DOWNLOAD_SECONDS: u64 = 300;
+const DOWNLOAD_IDLE_SECONDS: u64 = 45;
+const POST_DOWNLOAD_SECONDS: u64 = 10;
 /// Seconds between game list probes while waiting for the menu.
 const PROBE_SECONDS: u64 = 5;
 /// Seconds to wait for Battle.net online confirmation after asking for it.
@@ -89,8 +91,10 @@ enum Stage {
     Ready(u64),
     /// Join sent; since.
     Sent(u64),
-    /// The game is downloading the map; since.
-    Downloading(u64),
+    /// The game is downloading the map; start and last download event.
+    Downloading { since: u64, last_event: u64 },
+    /// Download modal closed; wait briefly for the lobby or a failure.
+    FinishingDownload(u64),
 }
 
 #[derive(Debug)]
@@ -192,7 +196,7 @@ impl Flow {
                 {
                     self.place = Place::Lobby(lobby.lobby_name.clone());
                     if let Some(attempt) = &self.attempt
-                        && matches!(attempt.stage, Stage::Sent(_) | Stage::Downloading(_))
+                        && matches!(attempt.stage, Stage::Sent(_) | Stage::Downloading { .. } | Stage::FinishingDownload(_))
                     {
                         let id = attempt.target.id;
                         self.attempt = None;
@@ -266,11 +270,23 @@ impl Flow {
                 events.push(self.fail("Warcraft III requested a password. If this room is public, try joining it from Custom Games.", false));
             }
             "ShowDownloadModal" | "ProgressDownloadModal" if self.sent() => {
+                if let Some(attempt) = &mut self.attempt {
+                    match &mut attempt.stage {
+                        Stage::Sent(_) => {
+                            attempt.stage = Stage::Downloading { since: now, last_event: now };
+                            events.push(JoinEvent::Status("Downloading the map from the host...".into()));
+                        }
+                        Stage::Downloading { last_event, .. } => *last_event = now,
+                        _ => {}
+                    }
+                }
+            }
+            "HideDownloadModal" => {
                 if let Some(attempt) = &mut self.attempt
-                    && !matches!(attempt.stage, Stage::Downloading(_))
+                    && matches!(attempt.stage, Stage::Downloading { .. })
                 {
-                    attempt.stage = Stage::Downloading(now);
-                    events.push(JoinEvent::Status("Downloading the map from the host…".into()));
+                    attempt.stage = Stage::FinishingDownload(now);
+                    events.push(JoinEvent::Status("Map download dialog closed. Waiting for the lobby...".into()));
                 }
             }
             "FailDownloadModal" if self.sent() => {
@@ -290,7 +306,7 @@ impl Flow {
     fn sent(&self) -> bool {
         self.attempt
             .as_ref()
-            .is_some_and(|a| matches!(a.stage, Stage::Sent(_) | Stage::Downloading(_)))
+            .is_some_and(|a| matches!(a.stage, Stage::Sent(_) | Stage::Downloading { .. } | Stage::FinishingDownload(_)))
     }
 
     fn advance(&mut self, now: u64) -> Output {
@@ -384,8 +400,14 @@ impl Flow {
             Stage::Sent(since) if now.saturating_sub(since) >= ANSWER_SECONDS => {
                 events.push(self.fail("No answer from Warcraft III to the join.", false));
             }
-            Stage::Downloading(since) if now.saturating_sub(since) >= DOWNLOAD_SECONDS => {
-                events.push(self.fail("The map download took too long.", false));
+            Stage::Downloading { since, last_event }
+                if now.saturating_sub(since) >= DOWNLOAD_SECONDS
+                    || now.saturating_sub(last_event) >= DOWNLOAD_IDLE_SECONDS =>
+            {
+                events.push(self.fail("Warcraft III stopped reporting the map download or the download timed out. Dismiss any in-game message before trying another room.", false));
+            }
+            Stage::FinishingDownload(since) if now.saturating_sub(since) >= POST_DOWNLOAD_SECONDS => {
+                events.push(self.fail("The map download dialog closed, but Warcraft III did not confirm the join. The room may be full or have started. Dismiss any in-game message before trying another room.", false));
             }
             _ => {}
         }
@@ -790,8 +812,50 @@ mod tests {
         flow.request(target(), 0);
         assert_eq!(names(&flow.on_event(&online_list(), 0).0), ["JoinGameByGameName"]);
         flow.on_event(&ev("ProgressDownloadModal", json!({})), 1);
-        assert!(flow.tick(60).1.is_empty());
+        assert!(flow.tick(30).1.is_empty());
         assert!(flow.joining());
+    }
+
+    fn downloading_flow() -> Flow {
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&online_list(), 0);
+        flow.request(target(), 0);
+        flow.on_event(&online_list(), 1);
+        flow.on_event(&ev("ShowDownloadModal", json!({})), 2);
+        flow
+    }
+
+    #[test]
+    fn closed_download_can_join_or_fail_without_waiting_five_minutes() {
+        let mut flow = downloading_flow();
+        let (_, events) = flow.on_event(&ev("HideDownloadModal", json!({})), 3);
+        assert!(matches!(&events[..], [JoinEvent::Status(_)]));
+        let (_, events) = flow.on_event(&lobby("ds mixx", false), 4);
+        assert!(matches!(&events[..], [JoinEvent::Joined { id: 7, .. }]));
+
+        let mut flow = downloading_flow();
+        flow.on_event(&ev("HideDownloadModal", json!({})), 3);
+        let (_, events) = flow.on_event(&ev("GameSearchFailedToJoinGame", json!({})), 4);
+        assert!(matches!(&events[..], [JoinEvent::Failed { id: 7, .. }]));
+        assert!(!flow.joining());
+
+        let mut flow = downloading_flow();
+        flow.on_event(&ev("HideDownloadModal", json!({})), 3);
+        flow.on_event(&ev("HideDownloadModal", json!({})), 8);
+        assert!(flow.tick(3 + POST_DOWNLOAD_SECONDS - 1).1.is_empty());
+        let (_, events) = flow.tick(3 + POST_DOWNLOAD_SECONDS);
+        assert!(matches!(&events[..], [JoinEvent::Failed { id: 7, .. }]));
+        assert!(!flow.joining());
+    }
+
+    #[test]
+    fn download_activity_extends_the_idle_deadline() {
+        let mut flow = downloading_flow();
+        flow.on_event(&ev("ProgressDownloadModal", json!({"downloadPercentage": 50})), 30);
+        assert!(flow.tick(30 + DOWNLOAD_IDLE_SECONDS - 1).1.is_empty());
+        let (_, events) = flow.tick(30 + DOWNLOAD_IDLE_SECONDS);
+        assert!(matches!(&events[..], [JoinEvent::Failed { id: 7, .. }]));
+        assert!(!flow.joining());
     }
 
     #[test]

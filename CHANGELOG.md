@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.4 - 2026-12-05
+
+### Fixed
+- Join leaves the download state when Warcraft III closes the download dialog. If no lobby or failure arrives within 10 seconds, the attempt clears so another room can be selected. A silent download also clears after 45 seconds without download events. Existing lobby and failure handling remains active after the download dialog closes.
+
 ## 0.57.3 - 2026-12-04
 
 ### Fixed
