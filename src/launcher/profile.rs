@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 fn daily_match_numbers_default() -> bool { true }
+fn counter_digits_default() -> u8 { 2 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,9 @@ pub struct Profile {
     #[serde(default)]
     pub automatic_name: bool,
     pub next_number: u32,
+    /// Digits reserved for {n} in the game name (1..=10); after 99 (for 2) it starts at 1.
+    #[serde(default = "counter_digits_default")]
+    pub number_digits: u8,
     #[serde(default = "daily_match_numbers_default")]
     pub daily_match_numbers: bool,
     pub players: u8,
@@ -189,6 +193,7 @@ impl Default for Profile {
             lobby_pattern: "Game #{n}".into(),
             automatic_name: true,
             next_number: 1,
+            number_digits: counter_digits_default(),
             daily_match_numbers: true,
             players: 4,
             countdown: 0,
@@ -277,15 +282,20 @@ impl Profile {
         {
             return Err("Profile names must contain 1 to 60 characters.".into());
         }
+        if !(1..=ghost_reforged::config::MAX_COUNTER_DIGITS).contains(&self.number_digits) {
+            return Err("Counter digits must be 1 to 10.".into());
+        }
         if !self.lobby_pattern.contains("{n}")
-            || self.lobby_pattern.replace("{n}", "4294967295").len() > 31
+            || self.name_bytes_left() < 0
             || self.lobby_pattern.chars().any(char::is_control)
             || self.lobby_pattern.replace("{n}", "").contains(['{', '}'])
         {
-            return Err(
-                "Game names must contain {n} and fit in 31 UTF-8 bytes including the counter."
-                    .into(),
-            );
+            return Err(format!(
+                "Game names must contain {{n}} and fit in 31 bytes, counting {{n}} as {} digits \
+                 and colour codes ({} left).",
+                self.number_digits,
+                self.name_bytes_left()
+            ));
         }
         if !(1..=23).contains(&self.players) || self.countdown > 300 {
             return Err("Choose 1 to 23 players and a countdown from 0 to 300 seconds.".into());
@@ -298,8 +308,8 @@ impl Profile {
         if self.auto_quit_delay_seconds > 60 {
             return Err("The auto-quit delay must be 0 to 60 seconds.".into());
         }
-        if self.next_number == 0 {
-            return Err("Next number must be at least 1.".into());
+        if self.next_number == 0 || self.next_number > self.max_number() {
+            return Err(format!("Next number must be 1 to {}.", self.max_number()));
         }
         if !(5..=3600).contains(&self.rehost_delay_seconds) || self.empty_rehost_seconds > 86400 {
             return Err(
@@ -317,6 +327,18 @@ impl Profile {
             }
         }
         Ok(())
+    }
+
+    /// Largest counter before it starts again at 1 (99 for 2 digits).
+    pub fn max_number(&self) -> u32 {
+        ghost_reforged::config::max_number(self.number_digits)
+    }
+
+    /// Bytes still free in the game name (negative = too long), counting {n} at its
+    /// widest and colour codes.
+    pub fn name_bytes_left(&self) -> i64 {
+        ghost_reforged::config::MAX_NAME_BYTES as i64
+            - ghost_reforged::config::name_bytes(&self.lobby_pattern, self.number_digits) as i64
     }
 
     pub fn lobby_name(&self, number: u32) -> String {

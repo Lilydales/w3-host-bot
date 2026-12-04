@@ -140,6 +140,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             ]
             .spacing(8)
             .align_y(Alignment::End),
+            super::name_edit::tools(app),
             row![
                 field_enabled("Next number", &app.form.number, Field::Number, idle),
                 start_rule
@@ -267,6 +268,8 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
             .unwrap_or(app.form.profile.next_number);
         app.form.profile.lobby_name(number)
     };
+    // Colour codes are part of the name sent to the game; show the plain text here.
+    let title = ghost_reforged::colors::plain(&title);
     let caption = if idle && app.lobby.is_none() && !app.in_game { "Next game" } else { "" };
     // Line 1: name and live state. Line 2: today's totals and the single most
     // important message. The player count lives in the lobby panel only.
@@ -620,7 +623,7 @@ fn lobby(app: &App) -> Element<'_, Message> {
             }
         }
         (
-            lobby.name.clone(),
+            ghost_reforged::colors::plain(&lobby.name),
             format!("{} / {}", lobby.humans, lobby.player_capacity()),
         )
     } else {
@@ -638,9 +641,9 @@ fn lobby(app: &App) -> Element<'_, Message> {
             );
         }
         (
-            app.form
-                .profile
-                .lobby_name(app.form.number.parse().unwrap_or(1)),
+            ghost_reforged::colors::plain(
+                &app.form.profile.lobby_name(app.form.number.parse().unwrap_or(1)),
+            ),
             format!("0 / {capacity}"),
         )
     };
@@ -937,7 +940,7 @@ pub(super) fn settings_summary(app: &App) -> String {
     };
     format!(
         "{} · {start} · {filter} · {after}",
-        app.form.profile.lobby_name(number)
+        ghost_reforged::colors::plain(&app.form.profile.lobby_name(number))
     )
 }
 

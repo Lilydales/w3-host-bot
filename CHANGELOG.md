@@ -7,6 +7,20 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.0 - 2026-12-04
+
+### Added
+- **Counter digits** (Hosting page, under Game name, per profile, default **2**): how many digits `{n}` reserves in the 31-character game name, 1 to 10. After the largest number (99 for 2 digits) the counter starts again at 1. Before, `{n}` always reserved 10 digits.
+- **Characters left** under Game name: 31 minus the name with `{n}` at its reserved width, colour codes included. It goes negative (red) when the name is too long, and such a name is not saved.
+- **Name colours** (Game name → **Colours ▾**): split the name into parts and give each part its own colour (12 player colours, none, or a hex code); put `{n}` in any part. A live preview shows the result. The name is stored with Warcraft III colour codes (`|cffRRGGBB…|r`, a colour at the end is left open to save 2 characters), so it can also be typed by hand.
+- The bot recognises its own lobby even if the game reports the name without its colour codes. Names are shown without codes in the status bar, lobby panel and History.
+
+### Changed
+- Existing profiles get 2 digits; a counter already past 99 starts again at 1.
+
+### Not verified yet
+- Whether the custom game list shows colours in game names.
+
 ## 0.56.0 - 2026-12-04
 
 ### Added
@@ -16,7 +30,7 @@ Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
   - It never adds new matches (that stays with Import replays…), never touches a match marked "Replay ignored", and never reads a replay twice.
 
 ### Note
-- Warcraft III overwrites `LastReplay.w3g` with every match. A replay can be caught up only while it still exists, so when more than one match passes unread, only the latest can be found unless Warcraft III also keeps replays (e.g. in `Autosaved`).
+- Any `.w3g` in the replay folders counts, not only `LastReplay.w3g`: the dated copy Warcraft III keeps of each game is found by its save time, so an earlier match is still caught up after `LastReplay.w3g` was overwritten. Two copies of the same game are read once. Only a game with no copy left at all cannot be recovered.
 
 ## 0.55.1 - 2026-12-04
 

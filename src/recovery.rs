@@ -19,13 +19,13 @@ pub fn incomplete_lobby(lobby: &Lobby) -> bool {
 }
 
 pub fn resumable_lobby(config: &Config, lobby: &Lobby) -> Option<(u32, usize)> {
-    let number = config.first_number.checked_sub(1).filter(|n| *n > 0)?;
+    let number = config.previous_number(config.first_number);
     let map_index = config.maps.iter().position(|map| {
         protocol::same_map_path(&lobby.map_data.map_path, &protocol::client_path(map))
     })?;
     (config.resume_lobby
         && lobby.is_host
-        && lobby.lobby_name == config.name(number)
+        && crate::config::same_lobby_name(&lobby.lobby_name, &config.name(number))
         && lobby
             .local()
             .is_some_and(|p| {
@@ -63,5 +63,13 @@ mod tests {
         assert_eq!(resumable_lobby(&config, &lobby), None);
         config.maps.push("another.w3x".into());
         assert_eq!(resumable_lobby(&config, &lobby), Some((7, 1)));
+        // After the counter wrapped (2 digits: 99 → 1), the lobby before 1 is 99.
+        config.counter_digits = 2;
+        config.first_number = 1;
+        lobby.lobby_name = "Test #99".into();
+        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 0)));
+        // A name the game reports without its colour codes is still ours.
+        config.lobby_name = "|cffFF0303Test|r #{n}".into();
+        assert_eq!(resumable_lobby(&config, &lobby), Some((99, 0)));
     }
 }

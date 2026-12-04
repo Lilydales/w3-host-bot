@@ -27,6 +27,9 @@ pub struct Config {
     pub maps: Vec<PathBuf>,
     pub lobby_name: String,
     pub first_number: u32,
+    /// Digits reserved for `{n}` (1..=10). After the largest number (e.g. 99 for 2)
+    /// the counter starts again at 1.
+    pub counter_digits: u8,
     pub private_game: bool,
     pub lobby_password: String,
     pub host_mode: HostMode,
@@ -180,6 +183,7 @@ impl Default for Config {
             maps: Vec::new(),
             lobby_name: "GHost Rust #{n}".into(),
             first_number: 1,
+            counter_digits: 10,
             private_game: false,
             lobby_password: String::new(),
             host_mode: HostMode::Invisible,
@@ -222,6 +226,34 @@ impl Default for Config {
 /// Whether a map file is a Direct Strike map ("5335_Direct Strike 6.5.13f.w3x" and the
 /// like). Direct Strike-only features (ds-report lookups and filter, the end-panel exit,
 /// early-leave bans) stay off for every other map.
+/// Warcraft III's limit for a custom game name.
+pub const MAX_NAME_BYTES: usize = 31;
+pub const MAX_COUNTER_DIGITS: u8 = 10;
+
+/// Largest counter for `digits` digits: 9, 99, … (10 digits = u32::MAX).
+pub fn max_number(digits: u8) -> u32 {
+    match digits.clamp(1, MAX_COUNTER_DIGITS) {
+        10 => u32::MAX,
+        d => 10u32.pow(u32::from(d)) - 1,
+    }
+}
+
+pub fn next_number(number: u32, digits: u8) -> u32 {
+    if number >= max_number(digits) { 1 } else { number + 1 }
+}
+
+/// Bytes the game name takes with `{n}` at its widest (`digits` digits). Colour codes
+/// count: the game's limit is on the bytes sent.
+pub fn name_bytes(pattern: &str, digits: u8) -> usize {
+    let widest = max_number(digits).to_string().len();
+    pattern.len() + pattern.matches("{n}").count() * widest - pattern.matches("{n}").count() * 3
+}
+
+/// Same lobby name, ignoring colour codes (in case the game reports the name without them).
+pub fn same_lobby_name(left: &str, right: &str) -> bool {
+    left == right || crate::colors::plain(left) == crate::colors::plain(right)
+}
+
 /// List refresh: 0 (off) or 30 to 3600 seconds.
 pub fn valid_list_refresh(seconds: u64) -> bool {
     seconds == 0 || (30..=3600).contains(&seconds)
@@ -285,9 +317,13 @@ impl Config {
         }
         if self.lobby_name.trim().is_empty()
             || self.lobby_name.contains(['\r', '\n', '\0'])
-            || self.lobby_name.replace("{n}", "4294967295").len() > 31
+            || !(1..=MAX_COUNTER_DIGITS).contains(&self.counter_digits)
+            || name_bytes(&self.lobby_name, self.counter_digits) > MAX_NAME_BYTES
         {
             return invalid("lobby_name must be 1..31 UTF-8 bytes including the expanded {n}");
+        }
+        if self.first_number == 0 || self.first_number > max_number(self.counter_digits) {
+            return invalid("first_number must fit the counter digits");
         }
         if !self.lobby_name.contains("{n}") {
             return invalid("lobby_name must contain {n} to identify each owned lobby");
@@ -341,5 +377,44 @@ impl Config {
 
     pub fn name(&self, number: u32) -> String {
         self.lobby_name.replace("{n}", &number.to_string())
+    }
+
+    /// The number after `number`; after the largest one it starts again at 1.
+    pub fn next_number(&self, number: u32) -> u32 {
+        next_number(number, self.counter_digits)
+    }
+
+    /// The number before `number` (1 comes after the largest one).
+    pub fn previous_number(&self, number: u32) -> u32 {
+        if number <= 1 { max_number(self.counter_digits) } else { number - 1 }
+    }
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+
+    #[test]
+    fn the_counter_wraps_after_its_digits() {
+        assert_eq!(max_number(2), 99);
+        assert_eq!(max_number(1), 9);
+        assert_eq!(max_number(10), u32::MAX);
+        assert_eq!(next_number(98, 2), 99);
+        assert_eq!(next_number(99, 2), 1);
+        assert_eq!(next_number(150, 2), 1, "a number past the end also starts again");
+        assert_eq!(next_number(u32::MAX, 10), 1);
+        let config = Config { counter_digits: 2, ..Config::default() };
+        assert_eq!(config.previous_number(1), 99);
+        assert_eq!(config.previous_number(7), 6);
+    }
+
+    #[test]
+    fn name_bytes_count_the_reserved_digits_and_colour_codes() {
+        assert_eq!(name_bytes("DS #{n}", 2), 6);
+        assert_eq!(name_bytes("DS #{n}", 10), 14);
+        assert_eq!(name_bytes("|cffFF0303DS|r #{n}", 2), 18);
+        assert_eq!(name_bytes("no counter", 2), 10);
+        assert!(same_lobby_name("|cffFF0303DS|r #1", "DS #1"));
+        assert!(!same_lobby_name("DS #1", "DS #2"));
     }
 }

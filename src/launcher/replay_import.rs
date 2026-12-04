@@ -277,12 +277,14 @@ impl App {
             let import = self.import_for(item, summary, &own, window, rule);
             // Only a match waiting for exactly this room, started within 14 min (History attaches
             // within 15, so this can never add a new match instead).
-            let waiting = pending.iter().any(|p| {
-                p.room == import.room && p.started.abs_diff(import.started_epoch) <= 14 * 60
-            });
-            if !waiting {
+            let Some(waiting) = pending.iter().find(|p| {
+                ghost_reforged::config::same_lobby_name(&p.room, &import.room)
+                    && p.started.abs_diff(import.started_epoch) <= 14 * 60
+            }) else {
                 continue;
-            }
+            };
+            // Use the room exactly as History has it (it may differ only in colour codes).
+            let room = waiting.room.clone();
             let length = replay::clock(summary.length_ms);
             let file = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let me = own.iter().find(|o| o.eq_ignore_ascii_case(&summary.host)).cloned();
@@ -293,7 +295,7 @@ impl App {
                 note.push_str(&format!(" · {} auto-banned", bans.len()));
             }
             note.push_str(&format!(" · {file}"));
-            let import = super::history::ReplayImport { note, ..import };
+            let import = super::history::ReplayImport { note, room, ..import };
             match self.history.import_replay(&import) {
                 ImportOutcome::Attached(id) => {
                     recovered += 1;

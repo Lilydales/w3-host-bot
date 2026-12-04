@@ -95,10 +95,7 @@ pub(super) fn connect(
         let mut config = engine.config.clone();
         if reserved == Some(engine.number()) || engine.shutdown_identity().is_some() {
             config.resume_lobby = true;
-            config.first_number = engine
-                .number()
-                .checked_add(1)
-                .ok_or("Lobby number exhausted")?;
+            config.first_number = engine.config.next_number(engine.number());
         }
         let restored = resources
             .identity

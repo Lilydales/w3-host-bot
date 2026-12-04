@@ -30,6 +30,7 @@ Turn on **Play as host** (Options → Hosting) to take a player slot yourself; o
 | Joining | **Join** button on a room, and **Auto-join**: joins the fullest matching room with a free slot while you are not in a lobby or match. Starts Warcraft III through Battle.net if needed. Off while hosting |
 | wc3stats upload | On by default (**Options → App**): after the bot reads a match replay it uploads it once to wc3stats.com (public game page, map leaderboard, player profiles) |
 | Replay catch-up | A match whose replay was not read (bot stopped, updated or closed first) is completed automatically later from the replay folders: when the bot opens, after hosting stops and every 10 minutes |
+| Game name | Counter digits for `{n}` (default 2, then back to 1), characters left out of 31, and per-part colours with a live preview |
 | Errors | **History → Errors**: problems kept in the History database (replay not read, upload refused, join failed, game list unreachable, hosting stopped with an error) |
 | Room alerts | Type keywords (e.g. `ds, direct strike`) and get a Windows notification and sound when a **new** room matches. Rooms already open are never announced |
 | List refresh | Optional: when the lobby is quiet, close and reopen the last empty slot so the game lists it again. Never touches a player's slot |

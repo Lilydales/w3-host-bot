@@ -24,6 +24,7 @@ mod journal;
 mod map_name;
 mod maps;
 mod map_preview;
+mod name_edit;
 mod ds_maps;
 mod motion;
 mod options_view;

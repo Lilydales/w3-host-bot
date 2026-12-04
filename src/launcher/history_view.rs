@@ -198,9 +198,9 @@ pub(super) fn view(app: &App) -> Element<'_, Message> {
     }
     for game in &h.games {
         let title = if app.form.profile.daily_match_numbers {
-            format!("#{} · {}", game.daily_number, game.room)
+            format!("#{} · {}", game.daily_number, ghost_reforged::colors::plain(&game.room))
         } else {
-            game.room.clone()
+            ghost_reforged::colors::plain(&game.room)
         };
         let length = game.duration.map(duration).unwrap_or_else(|| "–".into());
         let selected = h.selected == Some(game.id);

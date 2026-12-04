@@ -292,12 +292,17 @@ impl Engine {
                     return Vec::new();
                 };
                 if !self.owned
-                    && self.config.finished_lobby.as_deref() == Some(lobby.lobby_name.as_str())
+                    && self
+                        .config
+                        .finished_lobby
+                        .as_deref()
+                        .is_some_and(|finished| crate::config::same_lobby_name(finished, &lobby.lobby_name))
                 {
                     // The finished match's roster, still reported after Quit. Not foreign.
                     return self.tick(now);
                 }
-                let matches_name = lobby.lobby_name == self.config.name(self.number);
+                let matches_name =
+                    crate::config::same_lobby_name(&lobby.lobby_name, &self.config.name(self.number));
                 let map = protocol::client_path(&self.config.maps[self.map_index]);
                 let matches_map = protocol::same_map_path(&lobby.map_data.map_path, &map);
                 if !self.owned

@@ -110,6 +110,8 @@ pub enum Message {
     OptionsTab(super::options_view::OptionsTab),
     /// Welcome message editor (parts with colours).
     WelcomeEdit(super::color_edit::WelcomeEdit),
+    /// Game name: colour parts and counter digits.
+    NameEdit(super::name_edit::NameEdit),
     /// Colour of your own lobby chat lines.
     ChatColor(ghost_reforged::colors::ChatColor),
     /// Ban list: first click arms, a second click within 5 s unbans.
@@ -240,7 +242,12 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn from(profile: Profile) -> Self {
+    pub fn from(mut profile: Profile) -> Self {
+        // A counter already past its digits (e.g. 123 from before 0.57 with 2 digits)
+        // starts again at 1.
+        if profile.next_number > profile.max_number() {
+            profile.next_number = 1;
+        }
         Self {
             number: profile.next_number.to_string(),
             players: profile.players.to_string(),
@@ -348,6 +355,9 @@ pub struct App {
     /// Welcome editor parts, and the message they were made from.
     pub(super) welcome_parts: Vec<super::color_edit::Part>,
     pub(super) welcome_parts_for: String,
+    pub(super) name_parts: Vec<super::name_edit::NamePart>,
+    pub(super) name_parts_for: String,
+    pub(super) name_editor_open: bool,
     pub(super) unban_armed: Option<(String, Instant)>,
     /// Guests of the latest lobby snapshot, kept so a started game can be remembered.
     pub(super) last_roster: (String, Vec<String>),
@@ -489,6 +499,9 @@ impl App {
             options_tab: Default::default(),
             welcome_parts: Vec::new(),
             welcome_parts_for: String::new(),
+            name_parts: Vec::new(),
+            name_parts_for: String::new(),
+            name_editor_open: false,
             unban_armed: None,
             last_roster: Default::default(),
             last_game: None,
@@ -889,6 +902,7 @@ impl App {
                 self.apply_settings();
             }
             Message::WelcomeEdit(edit) => self.welcome_edit(edit),
+            Message::NameEdit(edit) => self.name_edit(edit),
             Message::WelcomeDsOnly(value) => {
                 self.form.profile.welcome.ds_only = value;
                 self.apply_settings();

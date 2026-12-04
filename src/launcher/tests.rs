@@ -120,11 +120,28 @@ fn failed_save_does_not_replace_the_in_memory_profile() {
 }
 
 #[test]
+fn old_profiles_get_two_counter_digits_and_a_long_counter_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut value = serde_json::to_value(Profiles::default()).unwrap();
+    value["items"][0].as_object_mut().unwrap().remove("number_digits");
+    value["items"][0]["next_number"] = serde_json::json!(123);
+    fs::write(dir.path().join("profiles.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+    let (_, profiles) = Store::open(dir.path()).unwrap();
+    assert_eq!(profiles.items[0].number_digits, 2);
+    assert_eq!(profiles.items[0].next_number, 1);
+}
+
+#[test]
 fn invalid_profiles_cannot_be_persisted() {
     let dir = tempfile::tempdir().unwrap();
     let (store, mut profiles) = Store::open(dir.path()).unwrap();
-    profiles.items[0].lobby_pattern = "\u{e9}".repeat(11) + "{n}";
+    // 30 bytes + {n} as 2 digits = 32 > 31.
+    profiles.items[0].lobby_pattern = "\u{e9}".repeat(15) + "{n}";
     assert!(store.save(&profiles).is_err());
+    // The same name fits with 1 digit reserved.
+    profiles.items[0].number_digits = 1;
+    assert!(store.save(&profiles).is_ok());
+    profiles.items[0].number_digits = 2;
     profiles.items[0].lobby_pattern = "SC #{n}".into();
     profiles.selected = 10;
     assert!(store.save(&profiles).is_err());

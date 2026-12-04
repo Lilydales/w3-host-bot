@@ -63,6 +63,13 @@ impl Store {
             }
             profiles.version = 2;
         }
+        // 0.57: {n} reserves 2 digits by default; a counter already past 99 starts at 1.
+        for profile in &mut profiles.items {
+            profile.number_digits = profile.number_digits.clamp(1, ghost_reforged::config::MAX_COUNTER_DIGITS);
+            if profile.next_number > profile.max_number() {
+                profile.next_number = 1;
+            }
+        }
         profiles.validate().map_err(StorageError::Invalid)?;
         Ok((store, profiles))
     }

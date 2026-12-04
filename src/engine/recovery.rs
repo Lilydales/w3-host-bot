@@ -88,7 +88,7 @@ impl Engine {
             return Vec::new();
         };
         if !lobby.is_host
-            || lobby.lobby_name != self.config.name(self.number)
+            || !crate::config::same_lobby_name(&lobby.lobby_name, &self.config.name(self.number))
             || !protocol::same_map_path(
                 &lobby.map_data.map_path,
                 &protocol::client_path(&self.config.maps[self.map_index]),

@@ -45,11 +45,7 @@ impl Engine {
         self.countdown_locked = false;
         self.start_confirmed = false;
         self.cancelled_roster = None;
-        let Some(next) = self.number.checked_add(1) else {
-            self.stop("Lobby number exhausted");
-            return;
-        };
-        self.number = next;
+        self.number = self.config.next_number(self.number);
         self.owned = false;
         self.latest = None;
         self.empty_since = None;

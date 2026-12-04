@@ -41,6 +41,7 @@ impl App {
             observer_slots: p.observer_slots.min(ghost_reforged::config::MAX_OBSERVER_SLOTS),
             lobby_name: p.lobby_pattern,
             first_number: p.next_number,
+            counter_digits: p.number_digits,
             min_players: p.players,
             game_speed: p.speed.wire(),
             require_full: p.require_full,
@@ -82,7 +83,7 @@ impl App {
     }
 
     pub(super) fn reserve_number(&mut self, number: u32) -> Result<(), String> {
-        let next = number.checked_add(1).ok_or("Lobby number exhausted.")?;
+        let next = ghost_reforged::config::next_number(number, self.form.profile.number_digits);
         let mut updated = self.profiles.clone();
         // An acknowledgement can be lost after the atomic save succeeded.
         if self.last_reserved == Some(number) && updated.items[updated.selected].next_number == next
