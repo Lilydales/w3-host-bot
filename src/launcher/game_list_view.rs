@@ -9,7 +9,7 @@
 //! and a room is announced once. Rooms open for more than 10 minutes are never
 //! announced (e.g. after the PC wakes up), so there is no burst of old rooms.
 use super::{
-    app::{App, Message, Page, SideTab},
+    app::{App, Message, Page},
     effects,
     frame_art::Frame,
     palette as p,
@@ -365,7 +365,7 @@ async fn fetch_async() -> Result<Vec<ListedGame>, String> {
 
 impl App {
     fn game_tab_open(&self) -> bool {
-        self.page == Page::Hosting && self.side_tab == SideTab::Games && !self.hidden
+        self.page == Page::Hosting && self.show_game_list && !self.hidden
     }
 
     fn start_game_list_fetch(&mut self) -> Task<Message> {
@@ -398,8 +398,11 @@ impl App {
 
     pub(super) fn game_list_message(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
-            Message::SideTab(SideTab::Games) => {
-                self.side_tab = SideTab::Games;
+            Message::GameListTab(show) => {
+                self.show_game_list = *show;
+                if !*show {
+                    return Some(Task::none());
+                }
                 if self.game_list.icon.is_none() {
                     self.game_list.icon_tried = false;
                 }
@@ -809,12 +812,15 @@ fn room_row<'a>(
     if !game.map.is_empty() {
         title = title.push(muted(&game.map).size(12));
     }
+    let meta = [game.host.clone(), opened_ago(game, now).unwrap_or_default()]
+        .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+    if !meta.is_empty() {
+        title = title.push(muted(meta).size(12));
+    }
     let content = row![
         icon(state, 22.0),
         slots,
         container(title).width(Fill),
-        text(&game.host).size(12).color(p::MUTED).width(120),
-        text(opened_ago(game, now).unwrap_or_default()).size(12).color(p::MUTED).width(100),
         text(if open { "▴" } else { "▾" }).size(12).color(p::MUTED),
     ]
     .spacing(8)

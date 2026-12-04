@@ -168,6 +168,7 @@ pub enum Message {
     Seat(ghost_reforged::config::Seat),
     /// Left column: Recent activity, Lobby chat or Game list.
     SideTab(SideTab),
+    GameListTab(bool),
     GameListRefresh,
     /// Game list: show every game, not only rooms for the selected map.
     GameListAll(bool),
@@ -206,8 +207,6 @@ pub enum SideTab {
     #[default]
     Activity,
     Chat,
-    /// The game's custom game list.
-    Games,
 }
 
 /// One lobby chat line shown in the launcher.
@@ -422,6 +421,7 @@ pub struct App {
     /// Bringing the launcher back after a game launch.
     pub(super) refocus: Option<super::game_controls::Refocus>,
     pub(super) side_tab: SideTab,
+    pub(super) show_game_list: bool,
     /// Newest first.
     pub(super) chat_lines: VecDeque<ChatLine>,
     pub(super) chat_input: String,
@@ -537,6 +537,7 @@ impl App {
             exiting_game: false,
             refocus: None,
             side_tab: SideTab::Activity,
+            show_game_list: false,
             chat_lines: VecDeque::new(),
             chat_input: String::new(),
             chat_unread: 0,
@@ -946,7 +947,8 @@ impl App {
                 }
             }
             // Handled in `game_list_message`.
-            Message::GameListRefresh
+            Message::GameListTab(_)
+            | Message::GameListRefresh
             | Message::GameListAll(_)
             | Message::GameListFetched(_)
             | Message::RoomAlerts(_)

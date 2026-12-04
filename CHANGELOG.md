@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.2 - 2026-12-04
+
+### Fixed
+- Join keeps checking Warcraft III's native game list while waiting for Battle.net. A verified online listing can complete initialization even when the provider callback is missing. A password request is reported as a client response, not proof the room is locked.
+- Game list now sits beside Lobby on the Hosting page and uses the full right panel. Room rows stack host and age beneath the title instead of reserving two fixed-width columns.
+
 ## 0.57.1 - 2026-12-04
 
 ### Fixed

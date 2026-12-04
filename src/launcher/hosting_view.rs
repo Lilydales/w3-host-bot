@@ -208,7 +208,6 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
                                 .height(Fill),
                         )
                         .push(chat_input(app)),
-                    SideTab::Games => panel.push(super::game_list_view::view(app)),
                 };
                 panel.into()
             },
@@ -226,7 +225,14 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         .style(p::panel),
     );
     // Game View is optional: the lobby gets the full height unless it is switched on.
-    let right: Element<'_, Message> = if app.show_preview {
+    let right_body: Element<'_, Message> = if app.show_game_list {
+        container(super::game_list_view::view(app))
+            .padding(PANEL_PADDING)
+            .width(Fill)
+            .height(Fill)
+            .style(p::panel)
+            .into()
+    } else if app.show_preview {
         column![lobby(app), super::preview_view::thumbnail(app)]
             .spacing(bg::PREVIEW_GAP)
             .height(Fill)
@@ -234,6 +240,16 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
     } else {
         lobby(app)
     };
+    let tab = |label: &'static str, show: bool| {
+        let active = app.show_game_list == show;
+        button(text(label).size(15).color(if active { p::GOLD } else { p::MUTED }))
+            .padding([4, 10])
+            .style(p::inset)
+            .on_press_maybe((!active).then_some(Message::GameListTab(show)))
+    };
+    let right = column![row![tab("Lobby", false), tab("Game list", true)].spacing(8), right_body]
+        .spacing(6)
+        .height(Fill);
     column![
         status_bar(app, controls),
         row![
@@ -1473,8 +1489,6 @@ fn side_tabs(app: &App) -> Element<'_, Message> {
         tab("Recent activity".into(), SideTab::Activity),
         muted("|"),
         tab(chat, SideTab::Chat),
-        muted("|"),
-        tab("Game list".into(), SideTab::Games),
         space().width(Fill),
         effects::hover(
             button(text("Open log ▸").size(14).color(p::GOLD))

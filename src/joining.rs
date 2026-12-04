@@ -209,8 +209,10 @@ impl Flow {
                 if self.place == Place::Unknown {
                     self.place = Place::Menu;
                 }
-                if !self.fresh
-                    && self.provider == Provider::Unknown
+                // Some already-signed-in clients do not repeat the initialization
+                // callback. A native online listing can confirm readiness instead.
+                if (matches!(self.provider, Provider::Initializing(_))
+                    || (!self.fresh && self.provider == Provider::Unknown))
                     && protocol::has_online_listing(payload)
                 {
                     self.provider = Provider::Ready;
@@ -219,8 +221,12 @@ impl Flow {
             "OnNetProviderChanged" | "OnNetProviderInitialized" => {
                 match protocol::bnet_confirmation(event) {
                     Some(true) => self.provider = Provider::Ready,
-                    Some(false) => self.provider = Provider::SignedOut,
-                    None => {}
+                    // A non-BNET provider or an offline initialization result can
+                    // be transient during startup. Only LoggedOut proves sign-out.
+                    Some(false) if self.provider == Provider::Ready => {
+                        self.provider = Provider::Unknown;
+                    }
+                    _ => {}
                 }
             }
             "LoggedOut" => self.provider = Provider::SignedOut,
@@ -231,7 +237,7 @@ impl Flow {
                 events.push(self.fail("Warcraft III could not join this room (full, started or not allowed).", false));
             }
             "RequestForPassword" if self.sent() => {
-                events.push(self.fail("This room needs a password.", false));
+                events.push(self.fail("Warcraft III requested a password. If this room is public, try joining it from Custom Games.", false));
             }
             "ShowDownloadModal" | "ProgressDownloadModal" if self.sent() => {
                 if let Some(attempt) = &mut self.attempt
@@ -310,12 +316,17 @@ impl Flow {
                     }
                     Provider::Unknown => {
                         self.provider = Provider::Initializing(now);
+                        self.last_probe = now;
                         commands.push(Command::empty("InitializeNetProvider"));
                         events.push(JoinEvent::Status("Connecting to Battle.net…".into()));
                     }
                     Provider::Initializing(asked) if now.saturating_sub(asked) >= ONLINE_SECONDS => {
-                        events.push(self.fail("Battle.net did not confirm you are online.", false));
+                        events.push(self.fail("Battle.net did not confirm you are online. Open Multiplayer > Custom Games in Warcraft III, then retry Join.", false));
                         self.provider = Provider::Unknown;
+                    }
+                    Provider::Initializing(_) if now.saturating_sub(self.last_probe) >= PROBE_SECONDS => {
+                        self.last_probe = now;
+                        commands.push(Command::empty("GetGameList"));
                     }
                     _ => {}
                 }
@@ -628,8 +639,24 @@ mod tests {
         let (mut flow, _) = Flow::new(false, 0);
         flow.request(target(), 0);
         flow.on_event(&ev("GameList", json!({"games":[]})), 1);
-        let (_, events) = flow.on_event(&ev("OnNetProviderChanged", json!({"providerId":"LAN"})), 2);
+        let (_, events) = flow.on_event(&ev("LoggedOut", json!({})), 2);
         assert!(matches!(&events[0], JoinEvent::Failed { permanent: true, .. }));
+    }
+
+    #[test]
+    fn a_native_listing_can_finish_initialization_without_a_callback() {
+        for fresh in [false, true] {
+            let (mut flow, _) = Flow::new(fresh, 0);
+            flow.request(target(), 0);
+            let (commands, _) = flow.on_event(&ev("SetGlueScreen", json!({"screen":"MAIN_MENU"})), 1);
+            assert_eq!(names(&commands), ["InitializeNetProvider"]);
+            let (commands, events) = flow.on_event(&ev("OnNetProviderChanged", json!({"providerId":"LAN"})), 2);
+            assert!(commands.is_empty() && events.is_empty());
+            assert_eq!(names(&flow.tick(1 + PROBE_SECONDS).0), ["GetGameList"]);
+            assert!(flow.on_event(&ev("GameList", json!({"games":[]})), 7).0.is_empty());
+            assert_eq!(names(&flow.on_event(&online_list(), 8).0), ["JoinGameByGameName"]);
+            assert!(flow.on_event(&online_list(), 9).0.is_empty(), "do not send a second join");
+        }
     }
 
     #[test]
