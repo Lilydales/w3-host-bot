@@ -7,6 +7,15 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.58.0 - 2026-12-05
+
+### Added
+- Game list sort controls: Map first (the existing order), Room name A–Z, and Most players. Sorting changes display order only.
+
+### Fixed
+- Move Welcome and the host/observer label to the lobby header instead of the footer.
+- When hosting is stopped, last-game player rows use saved Direct Strike levels where available and no longer show an indefinite Checking level status.
+
 ## 0.57.6 - 2026-12-05
 
 ### Fixed

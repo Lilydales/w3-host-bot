@@ -423,17 +423,6 @@ const PANEL_PADDING: iced::Padding = iced::Padding {
     left: 22.0,
 };
 
-/// Lobby footer: welcome setting and seat, separate from stop/exit controls.
-fn session_bar<'a>(app: &'a App, role: Option<String>) -> Element<'a, Message> {
-    let mut bar = row![welcome_switch(app)].spacing(16).align_y(Alignment::Center);
-    bar = bar.push(space().width(Fill));
-    if let Some(role) = role {
-        bar = bar.push(muted(role));
-    }
-    bar.into()
-}
-
-/// Welcome on/off right where you host, saying whether it applies to this map.
 fn welcome_switch(app: &App) -> Element<'_, Message> {
     let welcome = &app.form.profile.welcome;
     let applies = app.form.profile.effective_welcome().enabled;
@@ -693,7 +682,7 @@ fn lobby(app: &App) -> Element<'_, Message> {
         ..Default::default()
     }))
     .style(p::scrollbar);
-    let contents = with_map_card(app, panel_header(caption, count), list.into(), slots, role);
+    let contents = with_map_card(app, panel_header(app, caption, count, role), list.into(), slots);
     effects::frame(
         container(contents)
             .padding(PANEL_PADDING)
@@ -706,13 +695,12 @@ fn lobby(app: &App) -> Element<'_, Message> {
 /// rest of the panel. Bigger lobbies keep the whole height for the list.
 const MAP_CARD_MAX_SLOTS: usize = 12;
 
-/// Header, player list, map preview (small lobbies only), session bar.
+/// Header, player list and map preview (small lobbies only).
 fn with_map_card<'a>(
     app: &'a App,
     header: Element<'a, Message>,
     list: Element<'a, Message>,
     slots: usize,
-    role: Option<String>,
 ) -> iced::widget::Column<'a, Message> {
     let show_card = slots <= MAP_CARD_MAX_SLOTS && app.form.profile.map.is_some();
     let mut contents = column![header].spacing(9).height(Fill);
@@ -725,8 +713,6 @@ fn with_map_card<'a>(
         contents = contents.push(container(list).height(Fill));
     }
     contents
-        .push(iced::widget::rule::horizontal(1))
-        .push(session_bar(app, role))
 }
 
 /// The selected map's own preview picture (or minimap), with its file name.
@@ -751,14 +737,14 @@ fn map_card(app: &App) -> Element<'_, Message> {
 }
 
 /// Small gold panel title with a right-aligned detail (count, state).
-fn panel_header<'a>(title: &'a str, detail: String) -> Element<'a, Message> {
+fn panel_header<'a>(app: &'a App, title: &'a str, detail: String, role: Option<String>) -> Element<'a, Message> {
+    let mut heading = row![text(title).size(16).color(p::GOLD), welcome_switch(app), space().width(Fill)]
+        .spacing(12).align_y(Alignment::Center);
+    if let Some(role) = role {
+        heading = heading.push(muted(role));
+    }
     column![
-        row![
-            text(title).size(16).color(p::GOLD).width(Fill),
-            muted(detail),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        heading.push(muted(detail)),
         iced::widget::rule::horizontal(1),
     ]
     .spacing(6)
@@ -1070,9 +1056,13 @@ fn stats_table_with<'a>(
             min_level,
             min_matches,
         );
-        let unknown = matches!(app.ds_stats.get(&name), Some(None)) || app.ds_failed.contains(&name);
+        let lookup = app.ds_stats.get(&name);
+        let inactive = app.worker.is_none() || !app.hosting_requested;
+        let unknown = matches!(lookup, Some(None)) || app.ds_failed.contains(&name)
+            || (inactive && lookup.is_none());
         let (detail, color) = match app.history.ds_level(&name).filter(|_| unknown) {
             Some(level) => (format!("Lv {level} · from DS save"), p::MUTED),
+            None if inactive && detail == "Checking level…" => ("Level unavailable".into(), p::MUTED),
             None => (detail, color),
         };
         let shown = if you { format!("{name} (you)") } else { name.clone() };
@@ -1221,10 +1211,9 @@ fn game_panel<'a>(app: &'a App, game: &'a super::ban_list::LastGame) -> Element<
     .style(p::scrollbar);
     let contents = with_map_card(
         app,
-        panel_header("Current game", format!("{} other players", game.players.len())),
+        panel_header(app, "Current game", format!("{} other players", game.players.len()), None),
         list.into(),
         game.players.len() + 1,
-        None,
     );
     effects::frame(
         container(contents)

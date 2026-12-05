@@ -170,6 +170,7 @@ pub enum Message {
     SideTab(SideTab),
     GameListTab(bool),
     GameListRefresh,
+    GameListSort(super::game_list_view::RoomSort),
     /// Game list: show every game, not only rooms for the selected map.
     GameListAll(bool),
     GameListFetched(Result<Vec<ghost_reforged::hosting::ListedGame>, String>),
@@ -949,6 +950,7 @@ impl App {
             // Handled in `game_list_message`.
             Message::GameListTab(_)
             | Message::GameListRefresh
+            | Message::GameListSort(_)
             | Message::GameListAll(_)
             | Message::GameListFetched(_)
             | Message::RoomAlerts(_)

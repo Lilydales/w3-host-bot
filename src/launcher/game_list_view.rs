@@ -240,8 +240,27 @@ impl RoomWatch {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoomSort {
+    #[default]
+    MapFirst,
+    Name,
+    Players,
+}
+
+fn sort_rooms(shown: &mut [(&ListedGame, bool)], sort: RoomSort) {
+    match sort {
+        RoomSort::MapFirst => shown.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.players.cmp(&a.0.players))),
+        RoomSort::Name => shown.sort_by_cached_key(|(game, _)| (display_name(game).to_lowercase(), game.id)),
+        RoomSort::Players => shown.sort_by_cached_key(|(game, _)| {
+            (std::cmp::Reverse(game.players), display_name(game).to_lowercase(), game.id)
+        }),
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct GameListState {
+    sort: RoomSort,
     pub games: Vec<ListedGame>,
     pub received: Option<Instant>,
     pub requested: Option<Instant>,
@@ -414,6 +433,10 @@ impl App {
                 Some(if fresh { Task::none() } else { self.start_game_list_fetch() })
             }
             Message::GameListRefresh => Some(self.start_game_list_fetch()),
+            Message::GameListSort(sort) => {
+                self.game_list.sort = *sort;
+                Some(Task::none())
+            }
             Message::GameListToggle(id) => {
                 let id = *id;
                 let state = &mut self.game_list;
@@ -1206,7 +1229,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         matching.iter().map(|g| (*g, true)).collect()
     };
     // Your map's rooms first, then fuller rooms first.
-    shown.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.players.cmp(&a.0.players)));
+    sort_rooms(&mut shown, state.sort);
     shown.truncate(300);
     let mut list = column![].spacing(6);
     if state.received.is_some() && shown.is_empty() {
@@ -1224,10 +1247,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
             list = list.push(room_details(state, game, now));
         }
     }
+    let sort_button = |label: &'static str, sort| {
+        let active = state.sort == sort;
+        button(text(label).size(13).color(if active { p::GOLD } else { p::MUTED }))
+            .padding([3, 8])
+            .style(p::inset)
+            .on_press_maybe((!active).then_some(Message::GameListSort(sort)))
+    };
+    let sorting = row![
+        muted("Sort:").size(13),
+        sort_button("Map first", RoomSort::MapFirst),
+        sort_button("Room name A–Z", RoomSort::Name),
+        sort_button("Most players", RoomSort::Players),
+    ].spacing(6).align_y(Alignment::Center);
     column![
         header,
         muted(status).size(12),
         alerts,
+        sorting,
         scrollable(container(list).padding(iced::Padding { right: 10.0, ..Default::default() }).width(Fill))
             .style(p::scrollbar)
             .height(Fill),
@@ -1240,6 +1277,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_room_sort_ignores_map_priority() {
+        let a = room(1, "alpha", None);
+        let mut b = room(2, "Bravo", None);
+        b.players = 5;
+        let mut shown = [(&b, false), (&a, true)];
+        sort_rooms(&mut shown, RoomSort::Name);
+        assert_eq!(shown[0].0.id, 1);
+        sort_rooms(&mut shown, RoomSort::Players);
+        assert_eq!(shown[0].0.id, 2);
+        sort_rooms(&mut shown, RoomSort::MapFirst);
+        assert_eq!(shown[0].0.id, 1);
+    }
 
     fn room(id: u64, name: &str, uptime: Option<u64>) -> ListedGame {
         ListedGame {
