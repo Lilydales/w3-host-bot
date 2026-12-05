@@ -350,9 +350,9 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .on_press(Message::TogglePreview),
         true,
     );
-    // Right side: the main buttons only. Session switches sit under the lobby.
+    // Keep the main actions beside the status, with session controls below them.
     let side = row![preview, controls.spacing(12)].spacing(14).align_y(Alignment::Center);
-    effects::frame(
+    let status = effects::frame(
         container(
             row![container(info).width(Fill).clip(true), side]
                 .spacing(14)
@@ -363,7 +363,8 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
         .height(bg::STATUS_HEIGHT)
         .center_y(bg::STATUS_HEIGHT)
         .style(p::panel),
-    )
+    );
+    column![status, game_tools(app)].spacing(6).into()
 }
 
 /// "Today: 3 games · 1:12:05 in game" (games started as a player, time in a match only).
@@ -422,22 +423,9 @@ const PANEL_PADDING: iced::Padding = iced::Padding {
     left: 22.0,
 };
 
-/// Bottom row of the lobby / current game panel: session switches on the left, how you
-/// are seated on the right. One place for everything that changes this session.
+/// Lobby footer: welcome setting and seat, separate from stop/exit controls.
 fn session_bar<'a>(app: &'a App, role: Option<String>) -> Element<'a, Message> {
-    let mut bar = row![game_tools(app)].spacing(16).align_y(Alignment::Center);
-    if app.form.profile.player_host {
-        let stop_after = iced::widget::checkbox(app.stop_after_match)
-            .label("Stop hosting after this match")
-            .size(15)
-            .text_size(13);
-        bar = bar.push(if app.worker.is_some() && app.hosting_requested {
-            stop_after.on_toggle(Message::StopAfterMatch)
-        } else {
-            stop_after
-        });
-    }
-    bar = bar.push(welcome_switch(app));
+    let mut bar = row![welcome_switch(app)].spacing(16).align_y(Alignment::Center);
     bar = bar.push(space().width(Fill));
     if let Some(role) = role {
         bar = bar.push(muted(role));
@@ -462,19 +450,28 @@ fn welcome_switch(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// "Stop also exits W3" (live, saved with the profile) and Exit W3 while the game
-/// runs (click twice during a match).
+/// Top session controls, visible independently of the Lobby and Game list tabs.
+/// Exit W3 retains its existing confirmation behavior during a match.
 fn game_tools(app: &App) -> Element<'_, Message> {
     use super::game_controls::{armed, game_running};
-    let mut tools = row![
+    let mut tools = row![].spacing(18).align_y(Alignment::Center);
+    if app.form.profile.player_host && app.worker.is_some() && app.hosting_requested {
+        tools = tools.push(
+            iced::widget::toggler(app.stop_after_match)
+                .label("Stop hosting after this match")
+                .size(20)
+                .text_size(14)
+                .on_toggle(Message::StopAfterMatch),
+        );
+    }
+    tools = tools.push(
         iced::widget::toggler(app.form.profile.exit_game_on_stop)
             .label("Stop also exits W3")
-            .size(16)
-            .text_size(13)
-            .on_toggle(Message::ExitOnStop)
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+            .size(20)
+            .text_size(14)
+            .on_toggle(Message::ExitOnStop),
+    );
+    tools = tools.push(space().width(Fill));
     if game_running(app.game) || app.exiting_game {
         let caption = if app.exiting_game {
             "Closing W3…"
@@ -483,13 +480,17 @@ fn game_tools(app: &App) -> Element<'_, Message> {
         } else {
             "Exit W3 ▸"
         };
-        let link = button(text(caption).size(13).color(p::GOLD))
-            .padding([0, 4])
+        let link = button(text(caption).size(14).color(p::GOLD))
+            .padding([6, 12])
             .style(p::inset)
             .on_press_maybe((!app.exiting_game).then_some(Message::ExitGame));
         tools = tools.push(effects::hover(link, !app.exiting_game));
     }
-    tools.into()
+    container(tools)
+        .padding([6, 22])
+        .width(Fill)
+        .style(p::panel)
+        .into()
 }
 
 /// One lobby row: number, name, level, slot menu, Kick/Ban; the host's own row is plain.

@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.57.6 - 2026-12-05
+
+### Fixed
+- Move Exit W3 and the stop-hosting controls to the top of the Hosting page, away from Welcome and the bottom of the lobby preview. Stop hosting after this match uses a larger switch and appears only while available for player hosting. Existing actions and exit confirmation are unchanged.
+
 ## 0.57.5 - 2026-12-05
 
 ### Fixed
