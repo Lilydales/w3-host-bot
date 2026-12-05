@@ -980,6 +980,62 @@ fn app_join_allowed(state: &GameListState, game: &ListedGame) -> Result<(), Stri
     Ok(())
 }
 
+/// Keep each team together, even when the API interleaves its slots.
+fn team_groups(slots: &[ghost_reforged::hosting::DetailSlot]) -> Vec<(&str, Vec<usize>)> {
+    let mut teams: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (index, slot) in slots.iter().enumerate() {
+        let team = slot.team.as_str();
+        if let Some((_, indices)) = teams.iter_mut().find(|(label, _)| *label == team) {
+            indices.push(index);
+        } else {
+            teams.push((team, vec![index]));
+        }
+    }
+    teams
+}
+
+fn team_roster(detail: &GameDetail) -> Element<'_, Message> {
+    let teams = team_groups(&detail.slots);
+    let mut grid = column![iced::widget::rule::horizontal(1), text("Roster").size(13).color(p::GOLD)]
+        .spacing(6)
+        .width(Fill);
+    for pair in teams.chunks(2) {
+        let mut cards = row![].spacing(8).width(Fill).align_y(Alignment::Start);
+        for (team, indices) in pair {
+            let heading = if team.is_empty() { "Slots" } else { *team };
+            let mut card = column![text(heading).size(12).color(p::GOLD)].spacing(3).width(Fill);
+            for &index in indices {
+                let slot = &detail.slots[index];
+                let swatch: Element<'_, Message> = match slot.color.as_deref().and_then(hex_color) {
+                    Some(colour) => container(iced::widget::space().width(10).height(10))
+                        .style(move |_| container::Style { background: Some(colour.into()), ..Default::default() })
+                        .into(),
+                    None => iced::widget::space().width(10).height(10).into(),
+                };
+                let mut name = slot.label();
+                if !slot.race.is_empty() && slot.status == "occupied" {
+                    name = format!("{name} · {}", slot.race);
+                }
+                let shade = if slot.player.is_empty() && slot.computer.is_none() { p::MUTED } else { p::TEXT };
+                card = card.push(row![
+                    muted(format!("{}.", index + 1)).size(12).width(22),
+                    swatch,
+                    text(name).size(12).color(shade).width(Fill),
+                ].spacing(6).align_y(Alignment::Center));
+            }
+            cards = cards.push(container(card).padding([5, 8]).width(Fill).style(p::panel));
+        }
+        if pair.len() == 1 && teams.len() > 1 {
+            cards = cards.push(iced::widget::space().width(Fill));
+        }
+        grid = grid.push(cards);
+    }
+    if !detail.roster_seen_at.is_empty() {
+        grid = grid.push(muted(format!("Roster seen {}", detail.roster_seen_at)).size(11));
+    }
+    grid.into()
+}
+
 fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) -> Element<'a, Message> {
     let picture: Element<'_, Message> = match state.thumbs.get(&game.id) {
         Some(Some(handle)) => iced::widget::image(handle.clone()).width(72).height(72).into(),
@@ -1012,6 +1068,7 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
     if let Some(ago) = opened_ago(game, now) {
         lines = lines.push(muted(format!("Created {ago}")).size(12));
     }
+    let mut roster = None;
     match state.details.get(&game.id).map(|(_, result)| result) {
         None | Some(None) => lines = lines.push(muted("Loading room details…").size(11)),
         Some(Some(Err(error))) => lines = lines.push(text(error).size(11).color(p::ERROR)),
@@ -1054,57 +1111,7 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
             // wc3stats only has a roster for rooms it has read (rosterObservedAt set);
             // most rooms have none, and then nothing is shown.
             if !detail.slots.is_empty() {
-                let mut grid = column![].spacing(2);
-                let mut team: Option<&str> = None;
-                let mut pair = row![].spacing(10).width(Fill);
-                let mut paired = 0;
-                for (index, slot) in detail.slots.iter().enumerate() {
-                    if team != Some(slot.team.as_str()) {
-                        if paired != 0 {
-                            grid = grid.push(pair.push(iced::widget::space().width(Fill)));
-                            pair = row![].spacing(10).width(Fill);
-                            paired = 0;
-                        }
-                        team = Some(slot.team.as_str());
-                        if !slot.team.is_empty() {
-                            grid = grid.push(text(&slot.team).size(12).color(p::GOLD));
-                        }
-                    }
-                    let swatch: Element<'_, Message> = match slot.color.as_deref().and_then(hex_color) {
-                        Some(colour) => container(iced::widget::space().width(10).height(10))
-                            .style(move |_| container::Style { background: Some(colour.into()), ..Default::default() })
-                            .into(),
-                        None => iced::widget::space().width(10).height(10).into(),
-                    };
-                    let mut name = slot.label();
-                    if !slot.race.is_empty() && slot.status == "occupied" {
-                        name = format!("{name} · {}", slot.race);
-                    }
-                    let shade = if slot.player.is_empty() && slot.computer.is_none() { p::MUTED } else { p::TEXT };
-                    pair = pair.push(
-                        row![
-                            muted(format!("{:>2}.", index + 1)).size(12).width(22),
-                            swatch,
-                            text(name).size(12).color(shade).width(Fill),
-                        ]
-                        .width(Fill)
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    );
-                    paired += 1;
-                    if paired == 2 {
-                        grid = grid.push(pair);
-                        pair = row![].spacing(10).width(Fill);
-                        paired = 0;
-                    }
-                }
-                if paired != 0 {
-                    grid = grid.push(pair.push(iced::widget::space().width(Fill)));
-                }
-                if !detail.roster_seen_at.is_empty() {
-                    grid = grid.push(muted(format!("Roster seen {}", detail.roster_seen_at)).size(11));
-                }
-                lines = lines.push(grid);
+                roster = Some(team_roster(detail));
             }
         }
     }
@@ -1117,7 +1124,13 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
         .spacing(10)
         .align_y(Alignment::Center),
     );
-    container(row![picture, lines].spacing(12).align_y(Alignment::Start))
+    let mut content = column![row![picture, lines].spacing(12).align_y(Alignment::Start)]
+        .spacing(10)
+        .width(Fill);
+    if let Some(roster) = roster {
+        content = content.push(roster);
+    }
+    container(content)
         .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 8.0, left: 36.0 })
         .width(Fill)
         .into()

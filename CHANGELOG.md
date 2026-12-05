@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.58.1 - 2026-12-06
+
+### Fixed
+- Show game-list roster teams side by side, including one-player teams. Keep Join above the roster.
+
 ## 0.58.0 - 2026-12-05
 
 ### Added
