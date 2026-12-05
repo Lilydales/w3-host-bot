@@ -1,6 +1,5 @@
 # GHost Reforged
-
-<img width="1710" height="1230" alt="GHost Reforged hosting screen" src="https://github.com/user-attachments/assets/e330961d-d3ec-4e68-9d1c-1814ac907147" />
+<img width="1902" height="991" alt="image" src="https://github.com/user-attachments/assets/a56be96f-1b80-40b5-98ec-f4e55f20fde3" />
 
 A Warcraft III auto-host for Windows, written in Rust, with extra support for **Direct Strike**. One `.exe`, nothing else to install.
 
