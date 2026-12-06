@@ -77,6 +77,7 @@ pub(super) fn run(
     let mut end_watch = super::end_watch::EndWatch::default();
     let mut seat = super::seat::SeatPicker::default();
     let mut list_bump = super::list_bump::ListBump::default();
+    let mut sign_in = super::sign_in::SignInRestart::default();
     // The game often reports the same screen twice in a row; log each change once.
     let mut last_screen: Option<String> = None;
     let mut focused_game = false;
@@ -626,12 +627,13 @@ pub(super) fn run(
             if !matches!(engine.phase, Phase::AwaitSignIn | Phase::Stopped(_)) {
                 game.hide()?;
             }
+            sign_in.observe(&engine.phase);
             let phase = phase_label(&engine.phase, now);
             if phase != reported {
                 status(tx, &phase);
                 reported = phase;
                 if engine.phase == Phase::AwaitSignIn {
-                    return Err("Battle.net sign-in has not completed yet.".into());
+                    return Err(super::sign_in::PENDING.into());
                 }
             }
             if let Phase::Stopped(reason) = &engine.phase {
@@ -677,6 +679,32 @@ pub(super) fn run(
                 }
                 if let Some(identity) = resources.identity.as_mut() {
                     let _ = identity.cancel_creation();
+                }
+                let mut error = error;
+                if sign_in.should_restart(&error, &engine.phase) {
+                    // Still at Warcraft III's own sign-in screen: close it and start it
+                    // again through Battle.net (reconnecting below launches it).
+                    let closed = resources
+                        .game
+                        .as_mut()
+                        .map(|game| game.terminate())
+                        .unwrap_or(Ok(()));
+                    match closed {
+                        Ok(()) => {
+                            resources.clear_dead();
+                            let _ = tx.send(Event::ClientChanged(None));
+                            let line = "Warcraft III was not signed in. Closing it and starting it again through Battle.net…";
+                            let _ = tx.send(Event::Activity(Activity::Command(line.into())));
+                            error = line.into();
+                        }
+                        Err(reason) => {
+                            let _ = tx.send(Event::Activity(Activity::Command(format!(
+                                "Warcraft III was not signed in and could not be restarted: {reason}"
+                            ))));
+                        }
+                    }
+                } else if sign_in.already_restarted() && error == super::sign_in::PENDING {
+                    error = super::sign_in::STILL_PENDING.into();
                 }
                 engine.recover(started.elapsed().as_secs());
                 let delay = retry.delay(connected.elapsed());

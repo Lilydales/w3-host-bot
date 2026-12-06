@@ -16,6 +16,7 @@ pub use kick::KickRequest;
 mod slots;
 pub use slots::{SlotAction, SlotRequest};
 mod settings;
+mod sign_in;
 mod shutdown;
 mod supervision;
 use crate::{

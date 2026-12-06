@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.58.2 - 2026-12-06
+
+### Fixed
+- **Warcraft III stuck at its own login screen.** When hosting waits for Battle.net sign-in and it does not complete, the bot now closes Warcraft III once and starts it again through Battle.net, so Battle.net signs it in, instead of retrying against the login screen and leaving you to sign in there. It only does this while waiting for sign-in (never with a lobby open or a match running), and only once per sign-in problem. If the fresh launch is still not signed in, the normal retries continue and the status says "Warcraft III is still waiting for Battle.net sign-in. Sign in and hosting will continue." Reaching a lobby clears the count, so a later sign-in problem can be restarted again. Recent activity notes the restart.
+
 ## 0.58.1 - 2026-12-06
 
 ### Fixed
