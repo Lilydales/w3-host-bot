@@ -269,7 +269,10 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
 fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
     let idle = app.worker.is_none();
     // What is hosted: the live lobby, the running match, or the next game's name.
+    let joined = app.worker.is_none().then_some(app.game_list.joined_lobby.as_ref()).flatten();
     let title = if let Some(lobby) = &app.lobby {
+        lobby.name.clone()
+    } else if let Some(lobby) = joined {
         lobby.name.clone()
     } else if app.in_game {
         app.last_game
@@ -287,7 +290,13 @@ fn status_bar<'a>(app: &'a App, controls: iced::widget::Row<'a, Message>) -> Ele
     };
     // Colour codes are part of the name sent to the game; show the plain text here.
     let title = ghost_reforged::colors::plain(&title);
-    let caption = if idle && app.lobby.is_none() && !app.in_game { "Next game" } else { "" };
+    let caption = if joined.is_some() {
+        "Joined"
+    } else if idle && app.lobby.is_none() && !app.in_game {
+        "Next game"
+    } else {
+        ""
+    };
     // Line 1: name and live state. Line 2: today's totals and the single most
     // important message. The player count lives in the lobby panel only.
     let mut first = row![text(title).font(art::LABEL).size(21).color(p::GOLD)]
@@ -454,6 +463,27 @@ fn game_tools(app: &App) -> Element<'_, Message> {
                 .on_toggle(Message::StopAfterMatch),
         );
     }
+    // Play as host and joining only: the observer bot always keeps the game hidden.
+    if app.form.profile.player_host || app.worker.is_none() {
+        tools = tools.push(iced::widget::tooltip(
+            iced::widget::toggler(app.form.profile.run_in_background)
+                .label("W3 in background")
+                .size(20)
+                .text_size(14)
+                .on_toggle(Message::RunInBackground),
+            container(
+                text(
+                    "Hide Warcraft III until a match starts, and hide it again when the match ends. \
+                     Turn off to show it now.",
+                )
+                .size(13),
+            )
+            .padding(8)
+            .max_width(320)
+            .style(p::panel),
+            iced::widget::tooltip::Position::Bottom,
+        ));
+    }
     tools = tools.push(
         iced::widget::toggler(app.form.profile.exit_game_on_stop)
             .label("Stop also exits W3")
@@ -600,6 +630,12 @@ fn ds_teams(app: &App) -> bool {
 }
 
 fn lobby(app: &App) -> Element<'_, Message> {
+    // Not hosting, but in a room you joined: show that lobby instead of the preview.
+    if app.worker.is_none()
+        && let Some(joined) = &app.game_list.joined_lobby
+    {
+        return joined_lobby(app, joined);
+    }
     // While a match runs there is no lobby; show who is playing in the same panel.
     if app.in_game
         && app.lobby.is_none()
@@ -686,6 +722,74 @@ fn lobby(app: &App) -> Element<'_, Message> {
     let contents = with_map_card(app, panel_header(app, caption, count, role), list.into(), slots);
     effects::frame(
         container(contents)
+            .padding(PANEL_PADDING)
+            .height(Fill)
+            .style(p::panel),
+    )
+}
+
+/// A lobby you joined (someone else hosts it): read-only roster, colours and observers.
+/// Kick, ban and slot controls only exist in lobbies you host.
+fn joined_lobby<'a>(app: &'a App, lobby: &'a ghost_reforged::hosting::Snapshot) -> Element<'a, Message> {
+    let mut players = column![].spacing(0).width(Fill);
+    let row_for = |slot: &'a ghost_reforged::hosting::Slot| -> Element<'a, Message> {
+        let (label, color) = if slot.status == 2 && !slot.computer {
+            (slot.name.clone(), if slot.own { p::GOLD } else { p::TEXT })
+        } else if slot.computer {
+            ("Computer".to_string(), p::MUTED)
+        } else if slot.status == 1 {
+            ("Closed".to_string(), p::MUTED)
+        } else {
+            ("Open slot".to_string(), p::MUTED)
+        };
+        let mut line = row![
+            muted(format!("{:02}", slot.number + 1)).width(30),
+            text(label).font(art::LABEL).size(15).color(color).width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if slot.own {
+            line = line.push(muted("You"));
+        } else if slot.status == 2 && !slot.computer {
+            line = line.push(together_badge(app, &slot.name));
+        }
+        container(line).padding([8, 0]).into()
+    };
+    for slot in lobby.slots.iter().filter(|s| !s.observer) {
+        players = players.push(row_for(slot));
+    }
+    let watchers: Vec<_> = lobby.slots.iter().filter(|s| s.observer && s.status == 2).collect();
+    if !watchers.is_empty() {
+        players = players.push(container(text("Observers").size(15).color(p::GOLD)).padding([6, 0]));
+        for slot in watchers {
+            players = players.push(row_for(slot));
+        }
+    }
+    let role = lobby.slots.iter().find(|s| s.own).map(|slot| {
+        if slot.observer { "You: Observer".to_string() } else { format!("You: slot {}", slot.number + 1) }
+    });
+    let count = format!("{} / {}", lobby.humans, lobby.player_capacity());
+    let header = column![
+        row![
+            text("Joined lobby").size(16).color(p::GOLD),
+            space().width(Fill),
+            muted(role.unwrap_or_default()),
+            muted(count),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+        muted("Someone else hosts this room. Chat from the Chat tab; Host leaves it first.").size(12),
+        iced::widget::rule::horizontal(1),
+    ]
+    .spacing(6);
+    let list = scrollable(container(players).padding(iced::Padding {
+        right: 10.0,
+        ..Default::default()
+    }))
+    .style(p::scrollbar)
+    .height(Fill);
+    effects::frame(
+        container(column![header, list].spacing(9).height(Fill))
             .padding(PANEL_PADDING)
             .height(Fill)
             .style(p::panel),
@@ -1790,7 +1894,8 @@ fn chat_line<'a>(
 
 /// Message box + Send. Lobby only: Warcraft III does not allow it during a match.
 fn chat_input(app: &App) -> Element<'_, Message> {
-    let open = app.worker.is_some() && !app.in_game && app.lobby.is_some();
+    let open = (app.worker.is_some() && !app.in_game && app.lobby.is_some())
+        || (app.worker.is_none() && app.game_list.joined_lobby.is_some());
     let mut input = text_input(
         if open { "Say something in the lobby…" } else { "Chat is available in the lobby" },
         &app.chat_input,

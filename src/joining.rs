@@ -8,6 +8,13 @@
 //! When Warcraft III is not running and a join is requested, it is started through
 //! Battle.net first, like hosting does, and left visible.
 //!
+//! While you are in someone else's lobby, joining another room leaves it first
+//! (`LeaveGame`), then joins. Your own hosted lobby is never left this way.
+//!
+//! The joined lobby's roster and chat are reported to the launcher, and launcher chat is
+//! sent to the lobby. With "W3 in background" the game stays hidden except while a
+//! match runs; at the results screen it is closed and hidden again.
+//!
 //! Not confirmed on a live client yet: the payload names (`gameName`, `gamePass`) come
 //! from the game's own key table next to `JoinGameByGameName`; every answer the game
 //! gives is reported so a mismatch shows up as a clear failure, not a silent one.
@@ -70,10 +77,14 @@ pub enum Place {
     InGame,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JoinEvent {
     Place(Place),
     Status(String),
+    /// The joined lobby's roster; `None` once you are no longer in a lobby.
+    Lobby(Option<crate::hosting::Snapshot>),
+    /// A lobby chat line; `own` for your own messages.
+    Chat { sender: String, text: String, own: bool },
     Joined { id: u64, lobby: String },
     /// `permanent`: retrying other rooms will not help (signed out, wrong build…).
     Failed { id: u64, reason: String, permanent: bool },
@@ -105,6 +116,8 @@ struct Attempt {
     stage: Stage,
     listing_since: Option<u64>,
     room_listed: bool,
+    /// When `LeaveGame` was sent to leave the current (joined) lobby first.
+    left: Option<u64>,
 }
 
 /// Decisions for one connection to the game. Pure: driven by events and a clock.
@@ -117,6 +130,10 @@ pub(crate) struct Flow {
     fresh: bool,
     attempt: Option<Attempt>,
     last_probe: u64,
+    /// The lobby you are in is your own (you host it).
+    own_lobby: bool,
+    /// The results screen is open.
+    score: bool,
 }
 
 pub(crate) type Output = (Vec<Command>, Vec<JoinEvent>);
@@ -140,6 +157,8 @@ impl Flow {
                 fresh,
                 attempt: None,
                 last_probe: now,
+                own_lobby: false,
+                score: false,
             },
             vec![
                 Command::empty("SendGameLobbySetup"),
@@ -151,6 +170,20 @@ impl Flow {
 
     pub fn place(&self) -> &Place {
         &self.place
+    }
+
+    /// A match is loading or running (the results screen does not count).
+    pub fn in_match(&self) -> bool {
+        self.place == Place::InGame && !self.score
+    }
+
+    /// Leaves the lobby you joined. Your own hosted lobby is never left from here.
+    pub fn leave(&self) -> Vec<Command> {
+        if matches!(self.place, Place::Lobby(_)) && !self.own_lobby {
+            vec![Command::empty("LeaveGame")]
+        } else {
+            Vec::new()
+        }
     }
 
     #[cfg(test)]
@@ -179,7 +212,13 @@ impl Flow {
                 permanent: false,
             });
         }
-        self.attempt = Some(Attempt { target, stage: Stage::Ready(now), listing_since: None, room_listed: false });
+        self.attempt = Some(Attempt {
+            target,
+            stage: Stage::Ready(now),
+            listing_since: None,
+            room_listed: false,
+            left: None,
+        });
         let (commands, more) = self.advance(now);
         events.extend(more);
         (commands, events)
@@ -197,6 +236,8 @@ impl Flow {
                     && lobby.local().is_some_and(|me| me.slot_status == 2)
                 {
                     self.place = Place::Lobby(lobby.lobby_name.clone());
+                    self.own_lobby = lobby.is_host;
+                    self.score = false;
                     if let Some(attempt) = &self.attempt
                         && matches!(attempt.stage, Stage::Sent(_) | Stage::Downloading { .. } | Stage::FinishingDownload(_))
                     {
@@ -207,10 +248,14 @@ impl Flow {
                 }
             }
             "SetGlueScreen" => match payload["screen"].as_str() {
-                Some("LOADING_SCREEN" | "SCORE_SCREEN") => self.place = Place::InGame,
+                Some(screen @ ("LOADING_SCREEN" | "SCORE_SCREEN")) => {
+                    self.place = Place::InGame;
+                    self.score = screen == "SCORE_SCREEN";
+                }
                 Some(screen) if MENUS.contains(&screen) => {
                     self.menu_seen = true;
                     self.place = Place::Menu;
+                    self.score = false;
                 }
                 _ => {}
             },
@@ -319,10 +364,36 @@ impl Flow {
         };
         match attempt.stage.clone() {
             Stage::Ready(since) => {
-                match &self.place {
-                    Place::Lobby(name) => {
+                match self.place.clone() {
+                    Place::Lobby(name) if self.own_lobby => {
                         let reason = format!("You are already in the lobby \"{name}\".");
                         events.push(self.fail(&reason, false));
+                        return (commands, events);
+                    }
+                    Place::Lobby(name) if name == attempt.target.room => {
+                        let reason = format!("You are already in \"{name}\".");
+                        events.push(self.fail(&reason, false));
+                        return (commands, events);
+                    }
+                    // Someone else's lobby: leave it, then join once back at the menu.
+                    Place::Lobby(name) => {
+                        match attempt.left {
+                            None => {
+                                attempt.left = Some(now);
+                                commands.push(Command::empty("LeaveGame"));
+                                events.push(JoinEvent::Status(format!(
+                                    "Leaving \"{name}\" to join \"{}\"…",
+                                    attempt.target.room
+                                )));
+                            }
+                            Some(at) if now.saturating_sub(at) >= ANSWER_SECONDS => {
+                                events.push(self.fail(
+                                    "Warcraft III did not leave the current lobby. Leave it in the game, then try again.",
+                                    false,
+                                ));
+                            }
+                            _ => {}
+                        }
                         return (commands, events);
                     }
                     Place::InGame => {
@@ -419,6 +490,10 @@ impl Flow {
 
 pub enum JoinControl {
     Join(JoinTarget),
+    /// Say something in the joined lobby's chat.
+    Chat(String),
+    /// Leave the joined lobby (for example to host instead).
+    Leave,
     Stop,
 }
 
@@ -437,8 +512,10 @@ impl std::fmt::Debug for Joiner {
 
 impl Joiner {
     pub fn start() -> Result<Self, String> {
-        // The player plays in the joined lobby: never hide or mute the game.
+        // The player plays in the joined lobby: the game is only hidden (and muted)
+        // between matches, and only with "W3 in background" on.
         background::KEEP_VISIBLE.store(true, Ordering::SeqCst);
+        background::SHOW_GAME.store(false, Ordering::SeqCst);
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -452,6 +529,14 @@ impl Joiner {
 
     pub fn join(&self, target: JoinTarget) {
         let _ = self.commands.send(JoinControl::Join(target));
+    }
+
+    pub fn chat(&self, text: String) {
+        let _ = self.commands.send(JoinControl::Chat(text));
+    }
+
+    pub fn leave(&self) {
+        let _ = self.commands.send(JoinControl::Leave);
     }
 
     pub fn receive(&self) -> Option<JoinEvent> {
@@ -470,6 +555,143 @@ struct Connected {
     client: Client,
     flow: Flow,
     pid: u32,
+    /// Hides the game between matches when "W3 in background" is on.
+    window: Option<background::Background>,
+    /// Last roster reported to the launcher.
+    lobby: Option<crate::hosting::Snapshot>,
+    own_name: Option<String>,
+    roster_asked: Instant,
+    /// The results screen of this match was closed already.
+    score_closed: bool,
+    /// Brought to the front for this match already.
+    focused: bool,
+    hide_error: Option<String>,
+}
+
+impl Connected {
+    fn new(client: Client, flow: Flow, pid: u32) -> Self {
+        Self {
+            client,
+            flow,
+            pid,
+            window: background::Background::attach(pid).ok(),
+            lobby: None,
+            own_name: None,
+            roster_asked: Instant::now(),
+            score_closed: false,
+            focused: false,
+            hide_error: None,
+        }
+    }
+
+    /// Roster, chat and results screen handling for one game event.
+    fn observe(&mut self, event: &Value, tx: &Sender<JoinEvent>, commands: &mut Vec<Command>) {
+        let payload = &event["payload"];
+        match event["messageType"].as_str() {
+            Some("GameLobbySetup") => {
+                if let Ok(lobby) = serde_json::from_value::<Lobby>(payload.clone())
+                    && !crate::recovery::incomplete_lobby(&lobby)
+                    && !lobby.lobby_name.trim().is_empty()
+                    && let Some(me) = lobby.local().filter(|me| me.slot_status == 2)
+                {
+                    if !me.name.trim().is_empty() {
+                        self.own_name = Some(me.name.clone());
+                    }
+                    let snapshot = crate::hosting::summarize(&lobby, false, false);
+                    if self.lobby.as_ref() != Some(&snapshot) {
+                        self.lobby = Some(snapshot.clone());
+                        let _ = tx.send(JoinEvent::Lobby(Some(snapshot)));
+                    }
+                }
+            }
+            Some("ChatMessage") if payload["message"]["source"] == "gameChat" => {
+                if let (Some(sender), Some(text)) = (
+                    payload["message"]["sender"].as_str(),
+                    payload["message"]["content"].as_str(),
+                ) {
+                    let base = |name: &str| name.split('#').next().unwrap_or(name).to_owned();
+                    let own = self
+                        .own_name
+                        .as_deref()
+                        .is_some_and(|me| me == sender || base(me) == base(sender));
+                    let _ = tx.send(JoinEvent::Chat {
+                        sender: sender.to_owned(),
+                        text: text.to_owned(),
+                        own,
+                    });
+                }
+            }
+            Some("SetGlueScreen") => match payload["screen"].as_str() {
+                // In the background, nobody is there to close the results screen.
+                Some("SCORE_SCREEN")
+                    if !self.score_closed
+                        && background::RUN_IN_BACKGROUND.load(Ordering::SeqCst) =>
+                {
+                    self.score_closed = true;
+                    commands.push(Command::empty("ScoreScreenClose"));
+                    let _ = tx.send(JoinEvent::Status(
+                        "Match finished · results closed, Warcraft III back in the background".into(),
+                    ));
+                }
+                Some("LOADING_SCREEN") => self.score_closed = false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Every loop: roster refresh, roster cleared after leaving, window visibility.
+    fn housekeeping(&mut self, tx: &Sender<JoinEvent>, commands: &mut Vec<Command>) {
+        let in_lobby = matches!(self.flow.place(), Place::Lobby(_));
+        if !in_lobby && self.lobby.take().is_some() {
+            let _ = tx.send(JoinEvent::Lobby(None));
+        }
+        if in_lobby && self.roster_asked.elapsed() >= Duration::from_secs(3) {
+            self.roster_asked = Instant::now();
+            commands.push(Command::empty("SendGameLobbySetup"));
+        }
+        let in_match = self.flow.in_match();
+        background::SHOW_GAME.store(in_match, Ordering::SeqCst);
+        if let Some(window) = &mut self.window {
+            match window.hide() {
+                Ok(()) => self.hide_error = None,
+                Err(error) if self.hide_error.as_deref() != Some(error.as_str()) => {
+                    let _ = tx.send(JoinEvent::Status(format!("W3 in background · {error}")));
+                    self.hide_error = Some(error);
+                }
+                Err(_) => {}
+            }
+        }
+        if !in_match {
+            self.focused = false;
+        } else if !self.focused && background::RUN_IN_BACKGROUND.load(Ordering::SeqCst) {
+            // The game was hidden until now: bring it forward once it reappears.
+            self.focused = true;
+            let pid = self.pid;
+            let _ = thread::Builder::new().name("ghost-join-focus".into()).spawn(move || {
+                thread::sleep(Duration::from_millis(800));
+                for _ in 0..10 {
+                    match crate::end_panel::focus(pid) {
+                        Ok(_) => return,
+                        Err(_) => thread::sleep(Duration::from_millis(500)),
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// One chat line for the lobby: no control characters, at most 240 bytes, and a leading
+/// slash is kept as text (it would run a native chat command).
+fn chat_text(text: &str) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    let mut end = clean.len().min(240);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    let line = &clean[..end];
+    if line.starts_with('/') { format!(" {line}") } else { line.to_owned() }
 }
 
 fn send_all(client: &mut Client, commands: Vec<Command>) -> Result<(), ()> {
@@ -504,6 +726,37 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
         loop {
             match rx.try_recv() {
                 Ok(JoinControl::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Ok(JoinControl::Chat(text)) => {
+                    if let Some(c) = &mut connected
+                        && matches!(c.flow.place(), Place::Lobby(_))
+                    {
+                        let text = chat_text(&text);
+                        if !text.is_empty()
+                            && send_all(&mut c.client, vec![Command::new("SendGameChatMessage", json!({"content": text}))]).is_err()
+                        {
+                            if let Some(e) = c.flow.lost() {
+                                emit(e);
+                            }
+                            connected = None;
+                        }
+                    } else {
+                        emit(JoinEvent::Status("Chat is only available in a lobby.".into()));
+                    }
+                }
+                Ok(JoinControl::Leave) => {
+                    if let Some(c) = &mut connected {
+                        let commands = c.flow.leave();
+                        if !commands.is_empty() {
+                            emit(JoinEvent::Status("Leaving the lobby…".into()));
+                        }
+                        if send_all(&mut c.client, commands).is_err() {
+                            if let Some(e) = c.flow.lost() {
+                                emit(e);
+                            }
+                            connected = None;
+                        }
+                    }
+                }
                 Ok(JoinControl::Join(target)) => match &mut connected {
                     Some(c) => {
                         let (commands, events) = c.flow.request(target, clock());
@@ -528,12 +781,20 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
         if let Some(c) = &mut connected {
             let now = clock();
             let received = c.client.receive_with_timeout(Duration::from_millis(100));
-            let (commands, events) = match received {
-                Ok(Some(event)) if !event.is_null() => c.flow.on_event(&event, now),
+            let (mut commands, events) = match received {
+                Ok(Some(event)) if !event.is_null() => {
+                    let output = c.flow.on_event(&event, now);
+                    let mut extra = Vec::new();
+                    c.observe(&event, tx, &mut extra);
+                    (output.0.into_iter().chain(extra).collect(), output.1)
+                }
                 Ok(_) => c.flow.tick(now),
                 Err(_) => {
                     if let Some(e) = c.flow.lost() {
                         emit(e);
+                    }
+                    if c.lobby.is_some() {
+                        emit(JoinEvent::Lobby(None));
                     }
                     connected = None;
                     report(&Place::Unknown, &mut reported);
@@ -543,9 +804,11 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
             };
             let joined = events.iter().any(|e| matches!(e, JoinEvent::Joined { .. }));
             events.into_iter().for_each(emit);
-            if joined {
+            // In the background the game stays hidden until the match starts.
+            if joined && !background::RUN_IN_BACKGROUND.load(Ordering::SeqCst) {
                 let _ = crate::end_panel::focus(c.pid);
             }
+            c.housekeeping(tx, &mut commands);
             if send_all(&mut c.client, commands).is_err() {
                 if let Some(e) = c.flow.lost() {
                     emit(e);
@@ -598,7 +861,7 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
                 }
                 if send_all(&mut client, commands).is_ok() {
                     report(flow.place(), &mut reported);
-                    connected = Some(Connected { client, flow, pid: endpoint.pid });
+                    connected = Some(Connected::new(client, flow, endpoint.pid));
                 }
             }
             Err(DiscoveryError::NotRunning) => {
@@ -858,6 +1121,57 @@ mod tests {
         let (_, events) = flow.tick(30 + DOWNLOAD_IDLE_SECONDS);
         assert!(matches!(&events[..], [JoinEvent::Failed { id: 7, .. }]));
         assert!(!flow.joining());
+    }
+
+    #[test]
+    fn joining_from_someone_elses_lobby_leaves_it_first() {
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&online_list(), 0);
+        flow.on_event(&lobby("Other room", false), 1);
+        assert_eq!(names(&flow.leave()), ["LeaveGame"]);
+        let (commands, events) = flow.request(target(), 2);
+        assert_eq!(names(&commands), ["LeaveGame"]);
+        assert!(matches!(&events[0], JoinEvent::Status(s) if s.contains("Other room")));
+        // Waiting for the game to leave: nothing is sent again.
+        assert!(flow.tick(3).0.is_empty());
+        let (commands, _) = flow.on_event(&ev("MultiplayerGameLeave", json!({})), 4);
+        assert_eq!(flow.place(), &Place::Menu);
+        assert_eq!(names(&commands), ["SendGameListing", "GetGameList"]);
+        assert_eq!(names(&flow.on_event(&online_list(), 6).0), ["JoinGameByGameName"]);
+
+        // Already in the requested room, or the game never leaves: a clear failure.
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&lobby("ds mixx", false), 0);
+        let (_, events) = flow.request(target(), 1);
+        assert!(matches!(&events[0], JoinEvent::Failed { reason, .. } if reason.contains("already")));
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&lobby("Other room", false), 0);
+        flow.request(target(), 1);
+        let (_, events) = flow.tick(1 + ANSWER_SECONDS);
+        assert!(matches!(&events[0], JoinEvent::Failed { reason, .. } if reason.contains("did not leave")));
+        // Your own hosted lobby is never left.
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&lobby("My game", true), 0);
+        assert!(flow.leave().is_empty());
+    }
+
+    #[test]
+    fn launcher_chat_is_bounded_and_never_a_command() {
+        assert_eq!(chat_text("  hi\n there "), "hi there");
+        assert_eq!(chat_text("/w Bob hi"), " /w Bob hi");
+        assert!(chat_text(&"é".repeat(300)).len() <= 240);
+    }
+
+    #[test]
+    fn the_results_screen_is_not_part_of_the_match() {
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&ev("SetGlueScreen", json!({"screen":"LOADING_SCREEN"})), 0);
+        assert!(flow.in_match());
+        flow.on_event(&ev("SetGlueScreen", json!({"screen":"SCORE_SCREEN"})), 1);
+        assert_eq!(flow.place(), &Place::InGame);
+        assert!(!flow.in_match());
+        flow.on_event(&ev("SetGlueScreen", json!({"screen":"CUSTOM_LOBBIES"})), 2);
+        assert!(!flow.in_match());
     }
 
     #[test]

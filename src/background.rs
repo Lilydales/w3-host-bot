@@ -1,8 +1,24 @@
 //! Launch and window ownership are isolated from the hosting state machine.
 
-/// Set in Player mode so the game and launcher are neither hidden nor muted.
+/// Set in Player mode (and while joining) so the game and launcher are neither hidden
+/// nor muted, unless `RUN_IN_BACKGROUND` asks to hide the game between matches.
 pub static KEEP_VISIBLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Player mode and joining: keep Warcraft III hidden (and muted) except while a match
+/// is on screen. Set by the launcher and changeable at any time; turning it off shows
+/// the game on the next controller tick.
+pub static RUN_IN_BACKGROUND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// A match is loading or running (not the results screen). Set every tick by the
+/// hosting or joining worker.
+pub static SHOW_GAME: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the game window should be visible now.
+pub fn keep_visible() -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    KEEP_VISIBLE.load(SeqCst) && (!RUN_IN_BACKGROUND.load(SeqCst) || SHOW_GAME.load(SeqCst))
+}
 #[cfg(windows)]
 mod native {
     use std::{
@@ -203,7 +219,10 @@ mod native {
             stop: &AtomicBool,
             deadline: Instant,
         ) -> Result<(), String> {
-            if super::KEEP_VISIBLE.load(std::sync::atomic::Ordering::SeqCst) {
+            if super::keep_visible() {
+                // Shown again (and unmuted) when hiding is not wanted any more, e.g. a
+                // player-mode match started or "W3 in background" was switched off.
+                self.reveal();
                 return Ok(());
             }
             if self.audio.is_none() {
@@ -240,6 +259,29 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn background_play_shows_the_game_only_during_a_match() {
+            use std::sync::atomic::Ordering::SeqCst;
+            let _test = crate::background_window::TEST_PRESENTATION.lock().unwrap();
+            let saved = (
+                super::super::KEEP_VISIBLE.load(SeqCst),
+                super::super::RUN_IN_BACKGROUND.load(SeqCst),
+                super::super::SHOW_GAME.load(SeqCst),
+            );
+            super::super::KEEP_VISIBLE.store(false, SeqCst);
+            assert!(!super::super::keep_visible(), "the observer bot always hides");
+            super::super::KEEP_VISIBLE.store(true, SeqCst);
+            super::super::RUN_IN_BACKGROUND.store(false, SeqCst);
+            assert!(super::super::keep_visible());
+            super::super::RUN_IN_BACKGROUND.store(true, SeqCst);
+            super::super::SHOW_GAME.store(false, SeqCst);
+            assert!(!super::super::keep_visible());
+            super::super::SHOW_GAME.store(true, SeqCst);
+            assert!(super::super::keep_visible());
+            super::super::KEEP_VISIBLE.store(saved.0, SeqCst);
+            super::super::RUN_IN_BACKGROUND.store(saved.1, SeqCst);
+            super::super::SHOW_GAME.store(saved.2, SeqCst);
+        }
         #[test]
         fn capture_cannot_block_the_hosting_loop() {
             let _test = crate::background_window::TEST_PRESENTATION.lock().unwrap();

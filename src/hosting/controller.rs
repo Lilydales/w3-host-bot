@@ -83,6 +83,7 @@ pub(super) fn run(
     // The game often reports the same screen twice in a row; log each change once.
     let mut last_screen: Option<String> = None;
     let mut focused_game = false;
+    let mut hide_error: Option<String> = None;
     loop {
         let step = supervision::attempt(|| -> Result<Step, String> {
             let game = resources
@@ -352,13 +353,19 @@ pub(super) fn run(
                 focused_game = false;
             } else if !focused_game
                 && engine.config.host_mode == crate::config::HostMode::Player
-                && engine.config.focus_on_start
+                && (engine.config.focus_on_start
+                    || crate::background::RUN_IN_BACKGROUND.load(std::sync::atomic::Ordering::SeqCst))
             {
                 focused_game = true;
                 let (pid, events) = (game.pid(), tx.clone());
+                // A game kept in the background is shown later this tick; let it appear.
+                let wait = crate::background::RUN_IN_BACKGROUND.load(std::sync::atomic::Ordering::SeqCst);
                 let _ = std::thread::Builder::new()
                     .name("ghost-focus".into())
                     .spawn(move || {
+                        if wait {
+                            std::thread::sleep(Duration::from_millis(800));
+                        }
                         // The window can appear a moment after loading begins.
                         for attempt in 0..10 {
                             match crate::end_panel::focus(pid) {
@@ -659,7 +666,27 @@ pub(super) fn run(
                 }
             }
             if !matches!(engine.phase, Phase::AwaitSignIn | Phase::Stopped(_)) {
-                game.hide()?;
+                // Player mode: hidden between matches when "W3 in background" is on,
+                // shown while a match loads and runs (and again after the results).
+                crate::background::SHOW_GAME.store(
+                    engine.phase == Phase::InGame,
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                if engine.config.host_mode == crate::config::HostMode::Player {
+                    // Never drop the lobby over window handling; report it once.
+                    match game.hide() {
+                        Ok(()) => hide_error = None,
+                        Err(error) if hide_error.as_deref() != Some(error.as_str()) => {
+                            let _ = tx.send(Event::Activity(Activity::Command(format!(
+                                "W3 in background · {error}"
+                            ))));
+                            hide_error = Some(error);
+                        }
+                        Err(_) => {}
+                    }
+                } else {
+                    game.hide()?;
+                }
             }
             sign_in.observe(&engine.phase);
             let phase = phase_label(&engine.phase, now);

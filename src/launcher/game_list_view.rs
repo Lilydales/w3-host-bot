@@ -33,6 +33,8 @@ use std::{
 
 /// While the tab is open.
 const TAB_REFRESH: Duration = Duration::from_secs(20);
+/// Host clicked in a joined lobby: how long to wait for the game to leave it.
+const LEAVE_TO_HOST: Duration = Duration::from_secs(20);
 /// In the background, while room alerts are on.
 const ALERT_REFRESH: Duration = Duration::from_secs(30);
 /// After a failed fetch, wait at least this long.
@@ -296,6 +298,11 @@ pub struct GameListState {
     next_auto: Option<Instant>,
     /// Hosting is running (copied each poll; the details panel only sees this state).
     pub hosting: bool,
+    /// Roster of the lobby you joined, as Warcraft III reports it.
+    pub joined_lobby: Option<ghost_reforged::hosting::Snapshot>,
+    /// You joined a room while this game runs: keep watching it, so "W3 in background"
+    /// can hide it again after the match.
+    pub joined_session: bool,
 }
 
 impl GameListState {
@@ -594,9 +601,17 @@ impl App {
         self.game_list.hosting = self.worker.is_some();
         let state = &mut self.game_list;
         let want = self.worker.is_none() && (state.alerts.auto_join || state.attempt.is_some()
-            || matches!(state.place, Place::Lobby(_) | Place::InGame));
+            || matches!(state.place, Place::Lobby(_) | Place::InGame)
+            || (state.joined_session && self.form.profile.run_in_background)
+            || self.host_after_leave.is_some());
         match (want, state.joiner.is_some()) {
-            (true, false) => match Joiner::start() {
+            (true, false) => match {
+                ghost_reforged::background::RUN_IN_BACKGROUND.store(
+                    self.form.profile.run_in_background,
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                Joiner::start()
+            } {
                 Ok(joiner) => state.joiner = Some(joiner),
                 Err(error) => state.join_note = Some(error),
             },
@@ -604,6 +619,8 @@ impl App {
                 state.joiner = None;
                 state.attempt = None;
                 state.place = Place::default();
+                state.joined_lobby = None;
+                state.joined_session = false;
             }
             _ => {}
         }
@@ -620,6 +637,8 @@ impl App {
         state.recheck = None;
         state.place = Place::default();
         state.join_note = None;
+        state.joined_lobby = None;
+        state.joined_session = false;
         state.hosting = true;
         if was_on {
             let directory = self.data_directory.clone();
@@ -690,7 +709,30 @@ impl App {
         }
         for event in events {
             match event {
-                JoinEvent::Place(place) => self.game_list.place = place,
+                JoinEvent::Place(place) => {
+                    if place == Place::NoGame {
+                        self.game_list.joined_session = false;
+                    }
+                    if !matches!(place, Place::Lobby(_)) {
+                        self.game_list.joined_lobby = None;
+                    }
+                    self.game_list.place = place;
+                }
+                JoinEvent::Lobby(snapshot) => {
+                    if let Some(lobby) = &snapshot {
+                        self.chat.lobby(&lobby.name, super::journal::clock(), &super::journal::today());
+                    }
+                    self.game_list.joined_lobby = snapshot;
+                }
+                JoinEvent::Chat { sender, text, own } => {
+                    if !own {
+                        self.sound(super::sounds::Sound::Chat);
+                        if self.side_tab != super::app::SideTab::Chat {
+                            self.chat_unread += 1;
+                        }
+                    }
+                    self.chat.push(super::journal::clock(), sender, text, own, None, &super::journal::today());
+                }
                 JoinEvent::Status(text) => {
                     self.log(&format!("Join · {text}"));
                     self.game_list.join_note = Some(text);
@@ -700,6 +742,10 @@ impl App {
                         self.game_list.attempt = None;
                     }
                     self.game_list.place = Place::Lobby(lobby.clone());
+                    self.game_list.joined_session = true;
+                    // Show the joined lobby (roster and chat) instead of the room list.
+                    self.show_game_list = false;
+                    self.chat.lobby(&lobby, super::journal::clock(), &super::journal::today());
                     if self.game_list.alerts.auto_join {
                         self.game_list.alerts.auto_join = false;
                         let directory = self.data_directory.clone();
@@ -734,8 +780,58 @@ impl App {
                 }
             }
         }
+        // Host was clicked in a joined lobby: host once the game is back at a menu.
+        if let Some(since) = self.host_after_leave {
+            if matches!(self.game_list.place, Place::Menu | Place::NoGame) {
+                self.host_after_leave = None;
+                self.host_pending = true;
+            } else if since.elapsed() >= LEAVE_TO_HOST {
+                self.host_after_leave = None;
+                self.notify(
+                    Err("Warcraft III did not leave the joined lobby. Leave it in the game, then click Host.".into()),
+                    "",
+                );
+            }
+        }
         self.sync_joiner();
         self.maybe_auto_join();
+    }
+
+    /// Host was clicked: leaves the lobby you joined, if you are in one. True when a leave
+    /// was asked for (hosting then starts once the game is back at a menu).
+    pub(super) fn leave_joined_lobby(&mut self) -> bool {
+        // Your own lobby (hosted by hand) is never left by the joiner; Host then reports
+        // that the game did not leave.
+        if !matches!(self.game_list.place, Place::Lobby(_)) {
+            return false;
+        }
+        match &self.game_list.joiner {
+            Some(joiner) => {
+                joiner.leave();
+                self.log("Host · leaving the joined lobby first");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lobby chat typed in the launcher while in a joined lobby. True when it was sent.
+    pub(super) fn joined_chat(&mut self, text: String) -> bool {
+        match (&self.game_list.joiner, &self.game_list.joined_lobby) {
+            (Some(joiner), Some(_)) => {
+                joiner.chat(text);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Applies "W3 in background" to the hosting and joining workers (read every tick).
+    pub(super) fn sync_background(&self) {
+        ghost_reforged::background::RUN_IN_BACKGROUND.store(
+            self.form.profile.run_in_background,
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
 
     /// Downloads a room's map picture once (https only).
@@ -970,7 +1066,8 @@ fn app_join_allowed(state: &GameListState, game: &ListedGame) -> Result<(), Stri
         return Err("A join or room check is in progress.".into());
     }
     match &state.place {
-        Place::Lobby(name) => return Err(format!("Leave \"{name}\" first.")),
+        // Joining another room leaves the current one first.
+        Place::Lobby(name) if name == &game.name => return Err("You are in this room.".into()),
         Place::InGame => return Err("You are in a match.".into()),
         _ => {}
     }
@@ -1116,9 +1213,11 @@ fn room_details<'a>(state: &'a GameListState, game: &'a ListedGame, now: u64) ->
         }
     }
     let joinable = app_join_allowed(state, game);
+    // In another room already: the join leaves it first.
+    let caption = if matches!(state.place, Place::Lobby(_)) { "Leave & join" } else { "Join" };
     lines = lines.push(
         row![
-            super::widgets::action("Join", Message::GameListJoin(game.id), joinable.is_ok()),
+            super::widgets::action(caption, Message::GameListJoin(game.id), joinable.is_ok()),
             muted(joinable.err().unwrap_or_default()).size(11),
         ]
         .spacing(10)
@@ -1353,8 +1452,11 @@ mod tests {
         let mut state = GameListState::default();
         let open = room(1, "ds a", Some(5));
         assert!(app_join_allowed(&state, &open).is_ok());
-        state.place = Place::Lobby("Mine".into());
-        assert!(app_join_allowed(&state, &open).unwrap_err().contains("Mine"));
+        // From another lobby the join leaves it first; the same room is refused.
+        state.place = Place::Lobby("Other".into());
+        assert!(app_join_allowed(&state, &open).is_ok());
+        state.place = Place::Lobby("ds a".into());
+        assert!(app_join_allowed(&state, &open).unwrap_err().contains("this room"));
         state.place = Place::Menu;
         state.hosting = true;
         assert!(app_join_allowed(&state, &open).unwrap_err().contains("hosting"));

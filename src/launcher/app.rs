@@ -197,6 +197,8 @@ pub enum Message {
     /// Last game tab: fold or unfold an earlier match of today.
     EarlierGame(u64),
     PlaySounds(bool),
+    /// Play as host and joining: keep Warcraft III hidden until a match starts.
+    RunInBackground(bool),
     /// Options: upload match replays to wc3stats.com.
     UploadWc3stats(bool),
     DailyMatchNumbers(bool),
@@ -446,6 +448,10 @@ pub struct App {
     /// Earlier matches of today, newest first.
     pub(super) earlier_games: VecDeque<EarlierGame>,
     pub(super) earlier_next: u64,
+    /// Host was clicked in a joined lobby: leaving it first (since when).
+    pub(super) host_after_leave: Option<Instant>,
+    /// The joined lobby was left; start hosting on the next poll.
+    pub(super) host_pending: bool,
     pub(super) chat_input: String,
     /// Chat lines that arrived while Recent activity was shown.
     pub(super) chat_unread: usize,
@@ -567,6 +573,8 @@ impl App {
             last_game_folded: false,
             earlier_games: VecDeque::new(),
             earlier_next: 0,
+            host_after_leave: None,
+            host_pending: false,
             chat_input: String::new(),
             chat_unread: 0,
             uploads: Default::default(),
@@ -775,6 +783,13 @@ impl App {
                 }
             }
             Message::Host if self.worker.is_none() && !self.picking && self.closing.is_none() => {
+                // In someone else's lobby: leave it first, then host (see `poll_joiner`).
+                if self.host_after_leave.is_none() && self.leave_joined_lobby() {
+                    self.host_after_leave = Some(Instant::now());
+                    self.notify(Ok(()), "Leaving the joined lobby, then hosting…");
+                    return Task::none();
+                }
+                self.host_after_leave = None;
                 let result = self.start_hosting();
                 if result.is_ok() {
                     self.settings_open = false;
@@ -864,6 +879,9 @@ impl App {
             }
             Message::PollHost => {
                 self.poll_host();
+                if std::mem::take(&mut self.host_pending) {
+                    return self.update(Message::Host);
+                }
                 if !self.hidden {
                     self.preview.poll();
                 }
@@ -1008,11 +1026,13 @@ impl App {
             Message::ChatSend => {
                 let text = self.chat_input.trim().to_owned();
                 let text = self.colored_chat(&text);
-                if !text.is_empty()
-                    && let Some(worker) = &self.worker
-                {
-                    worker.send(Control::Chat(text));
-                    self.chat_input.clear();
+                if !text.is_empty() {
+                    if let Some(worker) = &self.worker {
+                        worker.send(Control::Chat(text));
+                        self.chat_input.clear();
+                    } else if self.joined_chat(text) {
+                        self.chat_input.clear();
+                    }
                 }
             }
             Message::DailyMatchNumbers(value) => {
@@ -1024,6 +1044,18 @@ impl App {
                 } else {
                     self.history.notice.clear();
                 }
+            }
+            Message::RunInBackground(value) => {
+                self.form.profile.run_in_background = value;
+                // Applies at once: the game is shown (or hidden) on the next tick.
+                self.sync_background();
+                let _ = self.save();
+                self.log(if value {
+                    "W3 in background on · hidden until a match starts"
+                } else {
+                    "W3 in background off · Warcraft III shown"
+                });
+                self.sync_joiner();
             }
             Message::PlaySounds(value) => {
                 self.form.profile.play_sounds = value;
@@ -1122,6 +1154,7 @@ impl App {
                 if self.history.day_changed() {
                     self.history.refresh_days();
                 }
+                self.sync_background();
                 // Chat and earlier matches are kept for today only.
                 let today = super::journal::today();
                 let live = self.lobby.is_some() || self.in_game;

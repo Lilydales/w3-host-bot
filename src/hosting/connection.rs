@@ -105,7 +105,7 @@ fn open_once(
                     *background = Some(background::Background::attach(pid)?);
                 }
                 if let Some(game) = background.as_mut() {
-                    game.hide_until(stop, deadline)?;
+                    hide(game, config, stop, deadline)?;
                 }
                 if stop.load(Ordering::SeqCst) {
                     return Ok(None);
@@ -162,7 +162,7 @@ fn open_once(
         *background = Some(background::Background::attach(endpoint.pid)?);
     }
     let game = background.as_mut().ok_or("Client is unavailable")?;
-    game.hide_until(stop, deadline)?;
+    hide(game, config, stop, deadline)?;
     let mut client = Client::connect(&endpoint).map_err(|e| e.to_string())?;
     if resources.identity.is_none() {
         resources.identity = Some(if config.host_mode == crate::config::HostMode::Player {
@@ -334,5 +334,20 @@ mod tests {
             session: String::new(),
             version: None,
         })));
+    }
+}
+
+/// Player mode only hides the game for "W3 in background": a window that cannot be
+/// hidden yet (e.g. the join watcher is still restoring it) must not stop hosting; the
+/// controller retries every tick. The observer bot still requires a hidden game.
+fn hide(
+    game: &mut background::Background,
+    config: &crate::config::Config,
+    stop: &std::sync::atomic::AtomicBool,
+    deadline: Instant,
+) -> Result<(), String> {
+    match game.hide_until(stop, deadline) {
+        Err(_) if config.host_mode == crate::config::HostMode::Player => Ok(()),
+        result => result,
     }
 }

@@ -7,6 +7,17 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.61.0 - 2026-12-08
+
+### Added
+- **W3 in background** (on by default; Options → Hosting and a switch at the top of the Hosting page). In Play as host and while joining, Warcraft III stays hidden and muted until a match starts loading, is shown and brought to the front for the match, and is hidden again when the match ends. Joined matches have their results screen closed automatically so the game returns to the menu. Turning the switch off shows the game at once, no restart needed. The observer bot keeps the game hidden as before.
+- **Joined lobby on the Hosting page.** After joining a room the Lobby tab shows its roster (slots, observers, you, games played together) and the status bar names the room. Kick, ban and slot controls stay host-only.
+- **Chat in joined lobbies.** Lobby chat of a joined room appears in the Chat tab (its own section) and the message box sends to that lobby.
+
+### Changed
+- **Join from another lobby.** While in someone else's lobby, Join (shown as "Leave & join") leaves it first and then joins the new room. Joining the room you are already in is refused; your own hosted lobby is never left this way.
+- **Host from a joined lobby.** Clicking Host while in a joined lobby leaves it first, then starts hosting once Warcraft III is back at the menu. If the game does not leave within 20 s, the status bar says so.
+
 ## 0.60.0 - 2026-12-07
 
 ### Added

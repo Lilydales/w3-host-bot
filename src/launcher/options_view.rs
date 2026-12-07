@@ -143,10 +143,18 @@ fn hosting_section(app: &App) -> Element<'_, Message> {
             .size(21)
             .text_size(14)
             .on_toggle(Message::Rehost),
+        toggler(profile.run_in_background)
+            .label("Keep Warcraft III in the background until a match starts (Play as host and joining)")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::RunInBackground),
+        muted("The game is shown when a match starts loading and hidden again when it ends (the \
+               results screen is closed for you). Turning this off shows the game right away. \
+               The observer bot always keeps it hidden."),
         if app.worker.is_none() {
             column![
                 toggler(profile.player_host)
-                    .label("Play as host (visible game)")
+                    .label("Play as host (you play in each lobby)")
                     .size(21)
                     .text_size(14)
                     .on_toggle(Message::PlayerHost),

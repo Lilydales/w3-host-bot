@@ -71,6 +71,7 @@ impl App {
         };
         // Hosting owns the game: stop joining first (auto-join is switched off).
         self.stop_joining_for_hosting();
+        self.sync_background();
         self.worker = Some(Worker::start(config)?);
         self.hosting_since = Some(Instant::now());
         self.history.started_hosting();

@@ -133,6 +133,7 @@ impl Worker {
         config.validate().map_err(|e| e.to_string())?;
         config.ensure_supported().map_err(|e| e.to_string())?;
         background::KEEP_VISIBLE.store(config.host_mode == HostMode::Player, Ordering::SeqCst);
+        background::SHOW_GAME.store(false, Ordering::SeqCst);
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -212,7 +213,7 @@ fn publish_lobby(
     }
 }
 
-fn summarize(lobby: &Lobby, can_start: bool, can_edit_slots: bool) -> Snapshot {
+pub(crate) fn summarize(lobby: &Lobby, can_start: bool, can_edit_slots: bool) -> Snapshot {
     Snapshot {
         name: lobby.lobby_name.clone(),
         humans: lobby.humans(false),

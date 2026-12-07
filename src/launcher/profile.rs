@@ -93,6 +93,10 @@ pub struct Profile {
     /// Play as host, Direct Strike maps only: the host's position in each lobby.
     #[serde(default)]
     pub seat: ghost_reforged::config::Seat,
+    /// Play as host and joining: keep Warcraft III hidden (and muted) until a match
+    /// starts, and hide it again when the match ends.
+    #[serde(default = "private_by_default")]
+    pub run_in_background: bool,
     /// Play the optional .wav cues from the sounds folder.
     #[serde(default = "private_by_default")]
     pub play_sounds: bool,
@@ -224,6 +228,7 @@ impl Default for Profile {
             refocus_after_launch: true,
             exit_game_on_stop: false,
             seat: Default::default(),
+            run_in_background: true,
             play_sounds: true,
             upload_wc3stats: true,
         }
