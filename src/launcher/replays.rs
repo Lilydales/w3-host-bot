@@ -769,6 +769,23 @@ impl App {
             game.auto_banned = banned.clone();
             game.replay = Some(summary.clone());
         }
+        // Match the existing replay review rows: exclude the host and players
+        // already banned. A routine finish or a missing replay stays quiet.
+        if !self.in_game && self.last_game.as_ref().is_some_and(|game| !game.players.is_empty()) {
+            let mut needs_attention = !banned.is_empty();
+            for leave in &leavers {
+                if !own.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&leave.name))
+                    && !self.is_recently_banned(&leave.name)
+                {
+                    needs_attention |= self.last_game_review_notified.insert(leave.name.trim().to_lowercase());
+                }
+            }
+            if needs_attention {
+                self.last_game_attention = true;
+                // Select the tab without changing the page, window or settings editor.
+                self.side_tab = super::app::SideTab::LastGame;
+            }
+        }
         let mut status = format!("Replay read · {}", replay::clock(summary.length_ms));
         status.push_str(&match leavers.len() {
             0 => " · nobody left early".to_owned(),
@@ -1100,6 +1117,8 @@ mod tests {
         assert!(app.replay_status.as_ref().is_some_and(|(text, error)| !*error && text.starts_with("Replay read")));
         let game = app.last_game.as_ref().unwrap();
         assert_eq!(game.auto_banned, ["Early#2"]);
+        assert!(app.last_game_attention);
+        assert_eq!(app.side_tab, super::super::app::SideTab::LastGame);
         assert!(game.ended_early.is_some(), "a leave before 7 minutes ended the match");
         let list = ghost_reforged::bans::BanList::open(Some(&app.ban_file));
         assert_eq!(list.get("early#2").unwrap().reason, "Left the game early (4:10)");
@@ -1121,6 +1140,40 @@ mod tests {
         assert!(app.last_game.as_ref().unwrap().auto_banned.is_empty());
         let list = ghost_reforged::bans::BanList::open(Some(&app.ban_file));
         assert!(!list.is_banned("Early#2"));
+    }
+
+    #[test]
+    fn last_game_attention_is_quiet_for_clean_replays_and_clears_on_click() {
+        use super::super::app::SideTab;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::new(directory.path(), None);
+        app.ban_file = directory.path().join("bans.json");
+        app.own_name = Some("Me#1".into());
+        app.form.profile.early_leave_rule = EarlyLeaveRule::Off;
+        app.last_game = Some(super::super::ban_list::LastGame {
+            lobby: "Test #1".into(),
+            players: vec!["Early#2".into()],
+            ..Default::default()
+        });
+        let _ = app.update(Message::SideTab(SideTab::Chat));
+        let mut clean = summary();
+        clean.leaves.retain(|leave| leave.name == "End#4");
+        app.replay_read(Ok(clean));
+        assert_eq!(app.side_tab, SideTab::Chat);
+        assert!(!app.last_game_attention);
+
+        app.replay_read(Ok(summary()));
+        assert_eq!(app.side_tab, SideTab::LastGame);
+        assert!(app.last_game_attention);
+        let _ = app.update(Message::SideTab(SideTab::LastGame));
+        assert!(!app.last_game_attention);
+        assert!(!app.is_recently_banned("Early#2"));
+
+        let _ = app.update(Message::SideTab(SideTab::Chat));
+        app.replay_read(Ok(summary()));
+        assert_eq!(app.side_tab, SideTab::Chat);
+        assert!(!app.last_game_attention);
     }
 
     #[test]

@@ -319,6 +319,11 @@ impl App {
                 self.in_game = true;
                 self.game_started_at = Some(Instant::now());
                 self.game_started_wall = Some(std::time::SystemTime::now());
+                self.last_game_attention = false;
+                self.last_game_review_notified.clear();
+                if self.side_tab == super::app::SideTab::LastGame && self.recent_kicks.is_empty() {
+                    self.side_tab = super::app::SideTab::Activity;
+                }
                 // A new match: a pending retry for the previous one is dropped.
                 self.replay_retry = None;
                 self.replay_retried = false;

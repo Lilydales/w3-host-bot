@@ -163,24 +163,15 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         .spacing(6)
         .into()
     };
-    let mut inputs = column![settings].spacing(12);
-    if app.last_game.as_ref().is_some_and(|g| !g.players.is_empty() && !app.in_game) {
-        inputs = inputs.push(iced::widget::rule::horizontal(1)).push(current_game(app));
-    }
-    // Kicks only take space once there is something to show.
-    if !app.recent_kicks.is_empty() {
-        inputs = inputs.push(iced::widget::rule::horizontal(1)).push(recent_kicks(app));
-    }
     let padded = |content: Element<'a, Message>| {
         container(content).padding(iced::Padding {
             right: 10.0,
             ..Default::default()
         })
     };
-    // Settings and kicks scroll on their own. While editing, the form takes the whole
-    // panel so every field (including the Auto start menu) is visible; Recent activity
-    // returns when the settings are folded.
-    let top = scrollable(padded(inputs.into()).width(Fill)).style(p::scrollbar);
+    // While editing, the form takes the whole panel. Folded settings and the
+    // selected lower tab scroll independently.
+    let top = scrollable(padded(settings).width(Fill)).style(p::scrollbar);
     let (top, activity): (Element<'_, Message>, Element<'_, Message>) = if app.settings_open {
         (
             container(top).height(Fill).into(),
@@ -195,7 +186,12 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
                 let mut panel = column![iced::widget::rule::horizontal(1), side_tabs(app)]
                     .spacing(8)
                     .height(Fill);
-                panel = match app.side_tab {
+                let selected = if app.side_tab == SideTab::LastGame && !has_post_game_tab(app) {
+                    SideTab::Activity
+                } else {
+                    app.side_tab
+                };
+                panel = match selected {
                     SideTab::Activity => panel.push(
                         scrollable(padded(activity_list(app)).width(Fill))
                             .style(p::scrollbar)
@@ -208,6 +204,11 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
                                 .height(Fill),
                         )
                         .push(chat_input(app)),
+                    SideTab::LastGame => panel.push(
+                        scrollable(padded(post_game(app)).width(Fill))
+                            .style(p::scrollbar)
+                            .height(Fill),
+                    ),
                 };
                 panel.into()
             },
@@ -1459,36 +1460,70 @@ const TOP_FOLDED_MAX: f32 = 300.0;
 const ACTIVITY_LINES: usize = 60;
 
 /// "Recent activity | Lobby chat (n)" tabs, then Open log.
+fn has_last_game(app: &App) -> bool {
+    !app.in_game && app.last_game.as_ref().is_some_and(|game| !game.players.is_empty())
+}
+
+fn has_post_game_tab(app: &App) -> bool {
+    has_last_game(app) || !app.recent_kicks.is_empty()
+}
+
+fn post_game(app: &App) -> Element<'_, Message> {
+    let mut content = column![].spacing(12);
+    let has_game = has_last_game(app);
+    if has_game {
+        content = content.push(current_game(app));
+    }
+    if !app.recent_kicks.is_empty() {
+        if has_game {
+            content = content.push(iced::widget::rule::horizontal(1));
+        }
+        content = content.push(recent_kicks(app));
+    }
+    content.into()
+}
+
 fn side_tabs(app: &App) -> Element<'_, Message> {
     let tab = |caption: String, which: SideTab| {
-        let current = app.side_tab == which;
+        let current = app.side_tab == which
+            || (which == SideTab::Activity && app.side_tab == SideTab::LastGame && !has_post_game_tab(app));
+        let attention = which == SideTab::LastGame && app.last_game_attention;
+        let clickable = !current || attention;
         effects::hover(
-            button(text(caption).size(16).color(if current { p::GOLD } else { p::MUTED }))
-                .padding([0, 4])
-                .style(p::inset)
-                .on_press_maybe((!current).then_some(Message::SideTab(which))),
-            !current,
+            button(text(caption).size(14).color(if current || attention { p::GOLD } else { p::MUTED }))
+                .padding([2, 4])
+                .style(move |theme, status| {
+                    let mut style = p::inset(theme, status);
+                    if attention {
+                        style.border.color = p::GOLD;
+                        style.border.width = 1.0;
+                        style.border.radius = 3.0.into();
+                    }
+                    style
+                })
+                .on_press_maybe(clickable.then_some(Message::SideTab(which))),
+            clickable,
         )
     };
     let chat = if app.chat_unread > 0 {
-        format!("Lobby chat ({})", app.chat_unread)
+        format!("Chat ({})", app.chat_unread)
     } else {
-        "Lobby chat".into()
+        "Chat".into()
     };
-    row![
-        tab("Recent activity".into(), SideTab::Activity),
-        muted("|"),
-        tab(chat, SideTab::Chat),
-        space().width(Fill),
-        effects::hover(
+    let mut tabs = row![tab("Activity".into(), SideTab::Activity), tab(chat, SideTab::Chat)];
+    if has_post_game_tab(app) {
+        let caption = if app.last_game_attention { "Last game !" } else { "Last game" };
+        tabs = tabs.push(tab(caption.into(), SideTab::LastGame));
+    }
+    tabs.push(space().width(Fill))
+        .push(effects::hover(
             button(text("Open log ▸").size(14).color(p::GOLD))
                 .padding([0, 4])
                 .style(p::inset)
                 .on_press(Message::Page(super::app::Page::Activity)),
             true,
-        )
-    ]
-    .spacing(6)
+        ))
+    .spacing(4)
     .align_y(Alignment::Center)
     .into()
 }

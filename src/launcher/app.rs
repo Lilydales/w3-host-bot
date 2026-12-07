@@ -7,7 +7,7 @@ use super::{
 use ghost_reforged::hosting::{Control, Snapshot, Worker};
 use iced::{Subscription, Task};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -208,6 +208,7 @@ pub enum SideTab {
     #[default]
     Activity,
     Chat,
+    LastGame,
 }
 
 /// One lobby chat line shown in the launcher.
@@ -422,6 +423,9 @@ pub struct App {
     /// Bringing the launcher back after a game launch.
     pub(super) refocus: Option<super::game_controls::Refocus>,
     pub(super) side_tab: SideTab,
+    pub(super) last_game_attention: bool,
+    // Avoid re-alerting for the same manual review when a replay is read again.
+    pub(super) last_game_review_notified: HashSet<String>,
     pub(super) show_game_list: bool,
     /// Newest first.
     pub(super) chat_lines: VecDeque<ChatLine>,
@@ -538,6 +542,8 @@ impl App {
             exiting_game: false,
             refocus: None,
             side_tab: SideTab::Activity,
+            last_game_attention: false,
+            last_game_review_notified: HashSet::new(),
             show_game_list: false,
             chat_lines: VecDeque::new(),
             chat_input: String::new(),
@@ -945,6 +951,8 @@ impl App {
                 self.side_tab = tab;
                 if tab == SideTab::Chat {
                     self.chat_unread = 0;
+                } else if tab == SideTab::LastGame {
+                    self.last_game_attention = false;
                 }
             }
             // Handled in `game_list_message`.

@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.59.0 - 2026-12-07
+
+### Added
+- Hosting puts Last game and Recent kicks in a separate tab so they no longer shrink Chat or Activity. New replay-based ban reviews and auto-bans select Last game and mark it until clicked. Routine match endings and kicks do not switch tabs or show an alert.
+
 ## 0.58.2 - 2026-12-06
 
 ### Fixed
