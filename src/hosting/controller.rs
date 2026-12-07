@@ -53,6 +53,8 @@ pub(super) fn run(
     let mut visual_state = None;
     let mut activity = activity::ActivityTracker::default();
     let mut chat = super::chat::Chat::new(engine.config.stats_path.as_deref());
+    // Automatic chat lines sent, so their echo is shown compactly in the launcher.
+    let mut bot_lines = super::bot_lines::BotLines::default();
     let mut announcements = crate::welcome::Announcements::default();
     let mut last_welcome_sent: Option<Instant> = None;
     // When auto-start was first held for a welcome; a hold never lasts longer than
@@ -207,6 +209,7 @@ pub(super) fn run(
             {
                 identity_ok = identity.confirm(&event["payload"])?;
             }
+            let mut kick_notice: Option<(String, &'static str)> = None;
             if let Some((command, line)) = manual_kick.confirm(
                 &engine,
                 now,
@@ -218,7 +221,11 @@ pub(super) fn run(
             ) {
                 if let Some((name, reason)) = manual_kick.take_kicked() {
                     // Explain first; the kicked player may still see it before leaving.
-                    commands.push(kick::reason_chat(&name, &reason));
+                    let notice = kick::reason_chat(&name, &reason);
+                    if let Some(text) = notice.payload["content"].as_str() {
+                        kick_notice = Some((text.to_owned(), super::bot_lines::kick_label(&reason)));
+                    }
+                    commands.push(notice);
                     let _ = tx.send(Event::Kicked(name, reason));
                 }
                 commands.extend(command);
@@ -262,10 +269,16 @@ pub(super) fn run(
                     .map(|p| p.name.clone());
                 let base = |name: &str| name.split('#').next().unwrap_or(name).to_owned();
                 let own = me.is_some_and(|me| me == sender || base(&me) == base(sender));
+                let bot = if own {
+                    bot_lines.take(text, started.elapsed().as_millis() as u64)
+                } else {
+                    None
+                };
                 let _ = tx.send(Event::Chat {
                     sender: sender.to_owned(),
                     text: text.to_owned(),
                     own,
+                    bot,
                 });
             }
             if let Some(Control::Kick(target)) = &control {
@@ -564,6 +577,26 @@ pub(super) fn run(
                 }
                 return Ok(Step::Reconnect);
             }
+            // Every chat line sent now is automatic unless it was typed in the launcher.
+            let mut typed = chat.take_typed();
+            let sent_ms = started.elapsed().as_millis() as u64;
+            for command in &commands {
+                let Some(text) = command.payload["content"].as_str() else {
+                    continue;
+                };
+                if command.message != "SendGameChatMessage" {
+                    continue;
+                }
+                if let Some(index) = typed.iter().position(|line| line == text) {
+                    typed.swap_remove(index);
+                    continue;
+                }
+                let label = match &kick_notice {
+                    Some((notice, label)) if notice == text => *label,
+                    _ => super::bot_lines::REPLY,
+                };
+                bot_lines.note(command, label, sent_ms);
+            }
             for command in commands {
                 if command.message == "CreateLobby" {
                     identity_ok = false;
@@ -617,6 +650,7 @@ pub(super) fn run(
                         now,
                     ))
             {
+                bot_lines.note(&command, super::bot_lines::WELCOME, started.elapsed().as_millis() as u64);
                 client
                     .send(command.message, command.payload)
                     .map_err(|e| e.to_string())?;
@@ -737,6 +771,7 @@ pub(super) fn run(
         last_welcome_sent = None;
         end_watch = Default::default();
         chat.reset();
+        bot_lines.clear();
         deferred_controls
             .retain(|control| matches!(control, Control::Settings(_) | Control::StartRule { .. }));
         let _ = tx.send(Event::LobbyCleared);

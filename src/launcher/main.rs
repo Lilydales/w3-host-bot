@@ -7,6 +7,7 @@ mod audio_tests;
 mod backdrop;
 mod ban_list;
 mod backdrop_view;
+mod chat_log;
 mod chrome;
 mod color_edit;
 mod desktop;

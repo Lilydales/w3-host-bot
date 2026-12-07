@@ -7,6 +7,16 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.60.0 - 2026-12-07
+
+### Added
+- **Chat grouped by lobby.** Each lobby gets its own section titled with the lobby name, start time and number of messages. The current lobby is open; when a new lobby is created the earlier ones fold to their title (click to open or fold). A lobby nobody chatted in is replaced by the next one.
+- **Bot messages shown short.** Welcome messages, kick and ban notices and command replies the bot sends appear as a grey italic label ("Welcome message", "Kick notice", "Ban notice", "Bot reply"). Hover to read the text, or click to open it for 8 seconds. What players and you type is shown in full as before. The Chat counter only counts what other players say.
+- **Earlier matches on the Last game tab.** The latest match can be folded like a chat section. Matches played earlier today are listed under "Earlier today", folded to lobby name, start time and length; open one to see its players (with Ban) and who left early from its replay.
+
+### Changed
+- Chat is no longer cleared when hosting starts. Chat and earlier matches are kept in memory only: they start empty when the launcher starts and lobbies from an earlier day are dropped (a lobby or match still running past midnight is kept until it ends).
+
 ## 0.59.0 - 2026-12-07
 
 ### Added

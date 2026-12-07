@@ -188,6 +188,14 @@ pub enum Message {
     GameListJoin(u64),
     ChatInput(String),
     ChatSend,
+    /// Chat tab: fold or unfold one lobby's section.
+    ChatSection(u64),
+    /// Chat tab: click an automatic line (welcome, kick notice…) to read it for a moment.
+    ChatReveal(u64),
+    /// Last game tab: fold or unfold the latest match.
+    LastGameFold,
+    /// Last game tab: fold or unfold an earlier match of today.
+    EarlierGame(u64),
     PlaySounds(bool),
     /// Options: upload match replays to wc3stats.com.
     UploadWc3stats(bool),
@@ -211,17 +219,19 @@ pub enum SideTab {
     LastGame,
 }
 
-/// One lobby chat line shown in the launcher.
+/// A match played earlier today, kept (in memory) for the Last game tab.
 #[derive(Debug, Clone)]
-pub struct ChatLine {
-    pub time: String,
-    pub sender: String,
-    pub text: String,
-    pub own: bool,
+pub struct EarlierGame {
+    pub id: u64,
+    pub game: super::ban_list::LastGame,
+    /// Local start time "HH:MM:SS" and date "YYYY-MM-DD".
+    pub started: String,
+    pub day: String,
+    pub open: bool,
 }
 
-/// Chat lines kept in memory.
-pub const CHAT_LINES: usize = 200;
+/// Earlier matches kept for the Last game tab.
+pub const EARLIER_GAMES: usize = 20;
 
 #[derive(Debug, Clone, Copy)]
 pub enum WindowAction {
@@ -427,8 +437,15 @@ pub struct App {
     // Avoid re-alerting for the same manual review when a replay is read again.
     pub(super) last_game_review_notified: HashSet<String>,
     pub(super) show_game_list: bool,
-    /// Newest first.
-    pub(super) chat_lines: VecDeque<ChatLine>,
+    /// Lobby chat grouped by lobby, for today and this launcher run only.
+    pub(super) chat: super::chat_log::ChatLog,
+    /// Start time of `last_game` ("HH:MM:SS") and its date.
+    pub(super) last_game_started: Option<(String, String)>,
+    /// The latest match on the Last game tab is folded to its title.
+    pub(super) last_game_folded: bool,
+    /// Earlier matches of today, newest first.
+    pub(super) earlier_games: VecDeque<EarlierGame>,
+    pub(super) earlier_next: u64,
     pub(super) chat_input: String,
     /// Chat lines that arrived while Recent activity was shown.
     pub(super) chat_unread: usize,
@@ -545,7 +562,11 @@ impl App {
             last_game_attention: false,
             last_game_review_notified: HashSet::new(),
             show_game_list: false,
-            chat_lines: VecDeque::new(),
+            chat: Default::default(),
+            last_game_started: None,
+            last_game_folded: false,
+            earlier_games: VecDeque::new(),
+            earlier_next: 0,
             chat_input: String::new(),
             chat_unread: 0,
             uploads: Default::default(),
@@ -758,7 +779,7 @@ impl App {
                 if result.is_ok() {
                     self.settings_open = false;
                     self.start_refocus();
-                    self.chat_lines.clear();
+                    // Chat stays for the day (grouped by lobby); only the counter resets.
                     self.chat_unread = 0;
                     self.sound(super::sounds::Sound::HostingStarted);
                 }
@@ -952,6 +973,10 @@ impl App {
                 if tab == SideTab::Chat {
                     self.chat_unread = 0;
                 } else if tab == SideTab::LastGame {
+                    // A new review opened the latest match; keep it open after the click.
+                    if self.last_game_attention {
+                        self.last_game_folded = false;
+                    }
                     self.last_game_attention = false;
                 }
             }
@@ -971,6 +996,14 @@ impl App {
             | Message::GameListJoin(_) => {}
             Message::ChatInput(value) => {
                 self.chat_input = value.chars().filter(|c| !c.is_control()).take(240).collect();
+            }
+            Message::ChatSection(id) => self.chat.toggle(id),
+            Message::ChatReveal(id) => self.chat.reveal(id, Instant::now()),
+            Message::LastGameFold => self.last_game_folded = !self.last_game_folded,
+            Message::EarlierGame(id) => {
+                if let Some(game) = self.earlier_games.iter_mut().find(|g| g.id == id) {
+                    game.open = !game.open;
+                }
             }
             Message::ChatSend => {
                 let text = self.chat_input.trim().to_owned();
@@ -1089,6 +1122,11 @@ impl App {
                 if self.history.day_changed() {
                     self.history.refresh_days();
                 }
+                // Chat and earlier matches are kept for today only.
+                let today = super::journal::today();
+                let live = self.lobby.is_some() || self.in_game;
+                self.chat.prune(&today, live);
+                self.earlier_games.retain(|game| game.day == today);
                 self.probing = true;
                 let game_list = self.game_list_poll();
                 let catch_up = self.catch_up_poll();

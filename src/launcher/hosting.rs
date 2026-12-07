@@ -136,6 +136,7 @@ impl App {
                     self.log(&text);
                 }
                 Event::Lobby(lobby) => {
+                    self.chat.lobby(&lobby.name, super::journal::clock(), &super::journal::today());
                     self.last_roster = (lobby.name.clone(), super::ban_list::guests(&lobby));
                     if let Some(me) = lobby.slots.iter().find(|s| s.own && !s.name.trim().is_empty()) {
                         self.own_name = Some(me.name.clone());
@@ -158,20 +159,22 @@ impl App {
                     self.sound(super::sounds::Sound::GameEnded);
                     self.match_ended()
                 }
-                Event::Chat { sender, text, own } => {
+                Event::Chat { sender, text, own, bot } => {
                     if !own {
                         self.sound(super::sounds::Sound::Chat);
                     }
-                    if self.side_tab != super::app::SideTab::Chat {
+                    // Only what people say counts as unread, not the bot's own notices.
+                    if self.side_tab != super::app::SideTab::Chat && !own && bot.is_none() {
                         self.chat_unread += 1;
                     }
-                    self.chat_lines.push_front(super::app::ChatLine {
-                        time: super::journal::clock(),
+                    self.chat.push(
+                        super::journal::clock(),
                         sender,
                         text,
                         own,
-                    });
-                    self.chat_lines.truncate(super::app::CHAT_LINES);
+                        bot,
+                        &super::journal::today(),
+                    );
                 }
                 Event::DsStats(name, stats) => {
                     self.ds_failed.remove(&name);
@@ -276,6 +279,35 @@ impl App {
         }
     }
 
+    /// Moves the previous match to the earlier matches of today (folded), before a new
+    /// match takes its place on the Last game tab.
+    pub(super) fn keep_earlier_game(&mut self) {
+        let today = super::journal::today();
+        self.earlier_games.retain(|game| game.day == today);
+        let Some(game) = self.last_game.take().filter(|g| !g.players.is_empty()) else {
+            return;
+        };
+        let (started, day) = self
+            .last_game_started
+            .take()
+            .unwrap_or_else(|| (String::new(), today.clone()));
+        if day != today {
+            return;
+        }
+        self.earlier_next += 1;
+        for earlier in &mut self.earlier_games {
+            earlier.open = false;
+        }
+        self.earlier_games.push_front(super::app::EarlierGame {
+            id: self.earlier_next,
+            game,
+            started,
+            day,
+            open: false,
+        });
+        self.earlier_games.truncate(super::app::EARLIER_GAMES);
+    }
+
     pub(super) fn record_kick(&mut self, name: String, reason: String) {
         self.log(&format!("Kicked · {name} · {reason}"));
         self.recent_kicks.push_front(super::app::KickEntry {
@@ -297,6 +329,7 @@ impl App {
         }
         match event {
             Activity::LobbyCreated(name) => {
+                self.chat.lobby(&name, super::journal::clock(), &super::journal::today());
                 self.retry_replay();
                 // Keep the host's own stats and the last game's, which its card still shows.
                 let own = self.own_name.clone();
@@ -337,6 +370,9 @@ impl App {
                 });
                 // Remember who played so they can be banned after the match.
                 if self.last_roster.0 == name && !self.last_roster.1.is_empty() {
+                    self.keep_earlier_game();
+                    self.last_game_started = Some((super::journal::clock(), super::journal::today()));
+                    self.last_game_folded = false;
                     self.last_game = Some(super::ban_list::LastGame {
                         lobby: name.clone(),
                         players: self.last_roster.1.clone(),

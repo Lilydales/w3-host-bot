@@ -1242,15 +1242,14 @@ fn current_game(app: &App) -> Element<'_, Message> {
             .style(p::input),
         Frame::Input,
     );
-    let mut section = column![
-        row![
-            text("Last game").size(16).color(p::GOLD),
-            muted(&game.lobby).width(Fill),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(10);
+    // Folds like the earlier matches; a new review or auto-ban keeps it open.
+    let open = !app.last_game_folded || app.last_game_attention;
+    let started = app.last_game_started.as_ref().map(|(time, _)| time.as_str()).unwrap_or("");
+    let header = match_header(&game.lobby, started, match_length(game), open, true, Message::LastGameFold);
+    if !open {
+        return header;
+    }
+    let mut section = column![header].spacing(10);
     if let Some((status, error)) = &app.replay_status {
         // Message full width, buttons on their own row underneath (no cramped column).
         section = section.push(
@@ -1465,22 +1464,153 @@ fn has_last_game(app: &App) -> bool {
 }
 
 fn has_post_game_tab(app: &App) -> bool {
-    has_last_game(app) || !app.recent_kicks.is_empty()
+    has_last_game(app) || !app.earlier_games.is_empty() || !app.recent_kicks.is_empty()
 }
 
+/// Latest match (open), earlier matches of today (folded to a title line), then kicks.
 fn post_game(app: &App) -> Element<'_, Message> {
     let mut content = column![].spacing(12);
-    let has_game = has_last_game(app);
-    if has_game {
+    let mut any = false;
+    if has_last_game(app) {
         content = content.push(current_game(app));
+        any = true;
+    }
+    if !app.earlier_games.is_empty() {
+        if any {
+            content = content.push(iced::widget::rule::horizontal(1));
+        }
+        let mut earlier = column![muted("Earlier today")].spacing(6);
+        for game in &app.earlier_games {
+            earlier = earlier.push(earlier_game(app, game));
+        }
+        content = content.push(earlier);
+        any = true;
     }
     if !app.recent_kicks.is_empty() {
-        if has_game {
+        if any {
             content = content.push(iced::widget::rule::horizontal(1));
         }
         content = content.push(recent_kicks(app));
     }
     content.into()
+}
+
+/// "1:02:03" match length from the replay, or the early-end time when known.
+fn match_length(game: &super::ban_list::LastGame) -> Option<String> {
+    if let Some(summary) = &game.replay {
+        return Some(ghost_reforged::replay::clock(summary.length_ms));
+    }
+    game.ended_early.map(super::journal::duration)
+}
+
+/// Fold button for a match: "▸ DS #1234 · 21:05 · 23:14".
+fn match_header<'a>(
+    lobby: &str,
+    started: &str,
+    length: Option<String>,
+    open: bool,
+    current: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let mut details = Vec::new();
+    if let Some(time) = started.get(..5).filter(|t| !t.is_empty()) {
+        details.push(format!("started {time}"));
+    }
+    if let Some(length) = length {
+        details.push(length);
+    }
+    let details = if details.is_empty() { String::new() } else { format!("· {}", details.join(" · ")) };
+    let mut title = row![text(if open { "▾" } else { "▸" }).size(13).color(p::GOLD)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if current {
+        title = title.push(text("Last game").size(16).color(p::GOLD));
+    }
+    title = title
+        .push(
+            text(ghost_reforged::colors::plain(lobby))
+                .size(14)
+                .color(if current { p::MUTED } else { p::TEXT })
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .push(muted(details).size(13).width(Fill));
+    effects::hover(
+        button(container(title).width(Fill).clip(true))
+            .padding([2, 4])
+            .width(Fill)
+            .style(p::inset)
+            .on_press(on_press),
+        true,
+    )
+}
+
+/// An earlier match of today: title line, and when open its players with Ban buttons
+/// and who left early according to its replay.
+fn earlier_game<'a>(app: &'a App, earlier: &'a super::app::EarlierGame) -> Element<'a, Message> {
+    let game = &earlier.game;
+    let header = match_header(
+        &game.lobby,
+        &earlier.started,
+        match_length(game),
+        earlier.open,
+        false,
+        Message::EarlierGame(earlier.id),
+    );
+    if !earlier.open {
+        return header;
+    }
+    let mut body = column![].spacing(6);
+    if let Some(summary) = &game.replay {
+        let leavers = super::replays::early(summary, app.early_window());
+        if leavers.is_empty() {
+            body = body.push(muted("Replay: nobody left early."));
+        }
+        for leave in leavers {
+            body = body.push(
+                text(format!(
+                    "{} left early at {}",
+                    leave.name,
+                    ghost_reforged::replay::clock(leave.at_ms)
+                ))
+                .size(13)
+                .color(p::ERROR),
+            );
+        }
+    } else if let Some(seconds) = game.ended_early {
+        body = body.push(
+            text(format!("Ended early ({}) · replay not read", super::journal::duration(seconds)))
+                .size(13)
+                .color(p::ERROR),
+        );
+    }
+    for name in &game.players {
+        let banned = app.is_recently_banned(name);
+        let mut line = row![
+            text(name.clone())
+                .size(14)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .width(Fill),
+            together_badge(app, name),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if game.auto_banned.iter().any(|n| n == name) {
+            line = line.push(text("Banned automatically").size(13).color(p::GOLD));
+        } else {
+            line = line.push(action(
+                if banned { "Banned" } else { "Ban" },
+                Message::BanLastPlayer(name.clone()),
+                !banned,
+            ));
+        }
+        body = body.push(line);
+    }
+    column![
+        header,
+        container(body).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 14.0 }),
+    ]
+    .spacing(6)
+    .into()
 }
 
 fn side_tabs(app: &App) -> Element<'_, Message> {
@@ -1528,30 +1658,134 @@ fn side_tabs(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// Lobby chat, newest first. The host's own lines are gold.
+/// Lobby chat grouped by lobby, newest lobby first and open; earlier lobbies fold to
+/// their title. Inside a lobby, newest line first. The host's own lines are gold.
+/// The bot's automatic lines (welcome, kick notices, replies) show as a short grey
+/// label: hover to read, or click to open it for a few seconds.
 fn chat_list(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(4);
-    if app.chat_lines.is_empty() {
+    let mut list = column![].spacing(6);
+    if app.chat.is_empty() {
         list = list.push(muted(if app.worker.is_some() {
             "No chat yet. Lobby messages appear here."
         } else {
-            "Start hosting to see the lobby chat."
+            "Start hosting to see the lobby chat. Today's lobbies stay here until the launcher closes."
         }));
     }
-    for line in &app.chat_lines {
-        let name = line.sender.split('#').next().unwrap_or(&line.sender).to_owned();
-        list = list.push(
-            row![
-                muted(&line.time).width(64),
-                text(format!("{name}:"))
-                    .size(13)
-                    .color(if line.own { p::GOLD } else { p::MUTED }),
-                container(super::color_edit::colored_line(&line.text, 13, p::TEXT)).width(Fill),
-            ]
-            .spacing(8),
-        );
+    let now = std::time::Instant::now();
+    for (index, section) in app.chat.sections().enumerate() {
+        list = list.push(chat_section_header(section, index == 0));
+        if !section.open {
+            continue;
+        }
+        let mut lines = column![].spacing(4);
+        if section.lines.is_empty() {
+            lines = lines.push(muted("No chat in this lobby yet."));
+        }
+        for line in &section.lines {
+            lines = lines.push(chat_line(app, line, now));
+        }
+        list = list.push(container(lines).padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 4.0,
+            left: 14.0,
+        }));
     }
     list.into()
+}
+
+/// "▾ DS #1234 · 21:05 · 6 messages", a button that folds the lobby.
+fn chat_section_header<'a>(
+    section: &'a super::chat_log::Section,
+    current: bool,
+) -> Element<'a, Message> {
+    let spoken = section.spoken();
+    let count = match spoken {
+        0 => "no messages".to_string(),
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    };
+    let time = section.opened.get(..5).unwrap_or(&section.opened);
+    let title = row![
+        text(if section.open { "▾" } else { "▸" }).size(13).color(p::GOLD),
+        text(section.title.clone())
+            .size(14)
+            .color(if current || section.open { p::GOLD } else { p::TEXT })
+            .wrapping(iced::widget::text::Wrapping::None),
+        muted(format!("· {time} · {count}")).size(13).width(Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    effects::hover(
+        button(container(title).width(Fill).clip(true))
+            .padding([2, 4])
+            .width(Fill)
+            .style(p::inset)
+            .on_press(Message::ChatSection(section.id)),
+        true,
+    )
+}
+
+fn chat_line<'a>(
+    app: &'a App,
+    line: &'a super::chat_log::ChatLine,
+    now: std::time::Instant,
+) -> Element<'a, Message> {
+    let name = line.sender.split('#').next().unwrap_or(&line.sender).to_owned();
+    let Some(label) = line.bot else {
+        return row![
+            muted(&line.time).width(64),
+            text(format!("{name}:"))
+                .size(13)
+                .color(if line.own { p::GOLD } else { p::MUTED }),
+            container(super::color_edit::colored_line(&line.text, 13, p::TEXT)).width(Fill),
+        ]
+        .spacing(8)
+        .into();
+    };
+    let italic = iced::Font {
+        style: iced::font::Style::Italic,
+        ..iced::Font::with_name("Segoe UI")
+    };
+    let revealed = app.chat.is_revealed(line.id, now);
+    let summary = row![
+        muted(&line.time).width(64),
+        text(if revealed { format!("{label} ▴") } else { format!("{label} ▸") })
+            .size(13)
+            .font(italic)
+            .color(p::MUTED),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let body: Element<'a, Message> = if revealed {
+        column![
+            summary,
+            container(super::color_edit::colored_line(&line.text, 13, p::MUTED))
+                .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 72.0 })
+                .width(Fill),
+        ]
+        .spacing(2)
+        .into()
+    } else {
+        summary.into()
+    };
+    let clickable = button(body)
+        .padding(0)
+        .width(Fill)
+        .style(p::inset)
+        .on_press(Message::ChatReveal(line.id));
+    if revealed {
+        return clickable.into();
+    }
+    iced::widget::tooltip(
+        clickable,
+        container(super::color_edit::colored_line(&line.text, 13, p::TEXT))
+            .padding(8)
+            .max_width(420)
+            .style(p::panel),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 /// Message box + Send. Lobby only: Warcraft III does not allow it during a match.

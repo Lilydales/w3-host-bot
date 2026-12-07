@@ -53,6 +53,35 @@ fn local_hms() -> (u16, u16, u16) {
     ((secs / 3600) as u16, (secs % 3600 / 60) as u16, (secs % 60) as u16)
 }
 
+/// Local date "YYYY-MM-DD" (the PC's time zone).
+pub fn today() -> String {
+    let (y, m, d) = local_ymd();
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(windows)]
+fn local_ymd() -> (u16, u16, u16) {
+    let mut now = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::SYSTEMTIME>() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now) };
+    (now.wYear, now.wMonth, now.wDay)
+}
+
+#[cfg(not(windows))]
+fn local_ymd() -> (u16, u16, u16) {
+    // UTC civil date; only used off Windows (tests).
+    let days = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y as u16, m as u16, d as u16)
+}
+
 /// "1:02:03" or "2:03" for a running time in seconds.
 pub fn duration(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
@@ -66,6 +95,9 @@ mod clock_tests {
         assert_eq!(super::duration(0), "0:00");
         assert_eq!(super::duration(125), "2:05");
         assert_eq!(super::duration(3 * 3600 + 62), "3:01:02");
+        let today = super::today();
+        assert_eq!(today.len(), 10);
+        assert_eq!(today.as_bytes()[4], b'-');
         let clock = super::clock();
         assert_eq!(clock.len(), 8);
         assert_eq!(clock.as_bytes()[2], b':');

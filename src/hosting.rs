@@ -1,4 +1,5 @@
 mod activity;
+mod bot_lines;
 mod chat;
 mod control;
 use control::{Reservation, dispatch, reserve};
@@ -113,8 +114,10 @@ pub enum Event {
     Kicked(String, String),
     /// The host's own match ended (player mode). The launcher times it to spot early ends.
     MatchEnded,
-    /// A lobby chat line. `own` is true for the host's own messages.
-    Chat { sender: String, text: String, own: bool },
+    /// A lobby chat line. `own` is true for the host's own messages. `bot` names an
+    /// automatic line the bot sent ("Welcome message", "Kick notice"…); `None` for
+    /// lines typed by a person, including the host.
+    Chat { sender: String, text: String, own: bool, bot: Option<&'static str> },
     Reserve(u32),
     Finished(Result<(), String>),
 }
