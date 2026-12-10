@@ -177,6 +177,10 @@ pub enum Message {
     /// Room alerts on/off, and the keywords as typed.
     RoomAlerts(bool),
     AlertKeywords(String),
+    /// Game list search box (this session only; never used by alerts or auto-join).
+    GameListSearch(String),
+    /// Copy the search box into the alert keywords (which auto-join uses).
+    SearchToKeywords,
     /// Game list: open or close a room's details.
     GameListToggle(u64),
     GameListIcon(Result<super::game_list_view::Picture, String>),
@@ -1006,6 +1010,8 @@ impl App {
             | Message::GameListFetched(_)
             | Message::RoomAlerts(_)
             | Message::AlertKeywords(_)
+            | Message::GameListSearch(_)
+            | Message::SearchToKeywords
             | Message::GameListToggle(_)
             | Message::GameListIcon(_)
             | Message::GameListThumb(..)

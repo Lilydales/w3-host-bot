@@ -184,6 +184,20 @@ pub fn keyword_match<'a>(game: &ListedGame, keys: &'a [String]) -> Option<&'a st
         .map(String::as_str)
 }
 
+/// Search box on the Game list: like [`keyword_match`] (same `host:`, `room:`, `map:`
+/// prefixes, spaces and symbols ignored) but any part of a word matches, so the list
+/// narrows while you type ("d", "di", "dir"…). True when any of the comma separated
+/// terms matches; no terms = everything matches.
+pub fn search_match(game: &ListedGame, terms: &[String]) -> bool {
+    terms.is_empty()
+        || terms.iter().any(|term| {
+            let (fields, term) = keyword_fields(game, term);
+            let needle = words(term).concat();
+            // "host:" with nothing after it yet: show every room until a name is typed.
+            needle.is_empty() || fields.iter().any(|f| words(f).concat().contains(&needle))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +587,21 @@ mod detail_tests {
         assert!(parse_detail(br#"{"status":"ERROR","body":null}"#).is_err());
         assert!(parse_detail(br#"{"status":"OK","body":null}"#).is_err());
         assert!(parse_detail(b"<html>").is_err());
+    }
+
+    #[test]
+    fn search_matches_parts_of_words_while_typing() {
+        let ds = game("Direct Strike #12", "Direct Strike 6.5.13f");
+        let kids = game("Kids TD", "Kids Tower Defense");
+        for typed in ["d", "di", "dire", "direct s", "DIRECTSTRIKE", "map:strike", "room:#12"] {
+            assert!(search_match(&ds, &keywords(typed)), "{typed}");
+        }
+        assert!(search_match(&kids, &keywords("ds")), "search is looser than alert keywords");
+        assert!(keyword_match(&kids, &keywords("ds")).is_none());
+        assert!(!search_match(&kids, &keywords("strike")));
+        assert!(search_match(&kids, &keywords("strike, kids")), "any term");
+        assert!(search_match(&kids, &[]), "empty box shows everything");
+        assert!(search_match(&kids, &keywords("host:")), "prefix alone shows everything");
+        assert!(!search_match(&kids, &keywords("map:direct")));
     }
 }

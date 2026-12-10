@@ -7,7 +7,7 @@ mod connection;
 mod ds_check;
 mod end_watch;
 mod game_list;
-pub use game_list::{DetailSlot, GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, parse_detail, keyword_match, keywords, map_family, parse_wc3stats, similar};
+pub use game_list::{DetailSlot, GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, parse_detail, keyword_match, keywords, map_family, parse_wc3stats, search_match, similar};
 mod list_bump;
 mod controller;
 mod kick;

@@ -17,7 +17,7 @@ use super::{
 };
 use ghost_reforged::joining::{JoinEvent, JoinTarget, Joiner, Place};
 use ghost_reforged::hosting::{
-    GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, keyword_match, parse_detail, keywords, map_family, parse_wc3stats, similar,
+    GAME_LIST_URL, GameDetail, ListedGame, game_detail_url, keyword_match, parse_detail, keywords, map_family, parse_wc3stats, search_match, similar,
 };
 use iced::{
     Alignment, Element, Fill, Task,
@@ -163,13 +163,24 @@ pub struct AlertSettings {
     /// As typed: "ds, direct strike".
     pub keywords: String,
     /// Join the first matching room automatically while not in a lobby or match.
+    /// Never restored at start: [`GameListState::load`] always turns it off, so old
+    /// keywords cannot join a room by themselves after a restart.
     pub auto_join: bool,
+    /// When the keywords were last changed (unix seconds); None in older files.
+    pub keywords_set: Option<u64>,
 }
 
 /// While auto-join is on, the list is checked this often.
 const AUTO_JOIN_REFRESH: Duration = Duration::from_secs(15);
 /// Pause after a join attempt ends before auto-join picks another room.
 const AUTO_JOIN_PAUSE: Duration = Duration::from_secs(5);
+/// Auto-join switches itself off when it has not joined a room for this long.
+const AUTO_JOIN_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Keywords changed while auto-join is on: wait this long after the last keystroke,
+/// so a half-typed keyword ("d" on the way to "ds") never picks a room.
+const KEYWORD_SETTLE: Duration = Duration::from_secs(3);
+/// Search box length limit.
+const SEARCH_LIMIT: usize = 100;
 
 /// The room auto-join takes: matches a keyword, has a free slot, was not tried
 /// before and is not your own. The fullest room wins (it starts soonest); ties go
@@ -303,14 +314,20 @@ pub struct GameListState {
     /// You joined a room while this game runs: keep watching it, so "W3 in background"
     /// can hide it again after the match.
     pub joined_session: bool,
+    /// Search box: narrows the list only. Not saved; alerts and auto-join ignore it.
+    pub search: String,
+    /// When auto-join was turned on (for [`AUTO_JOIN_LIMIT`]).
+    auto_since: Option<Instant>,
 }
 
 impl GameListState {
     pub fn load(directory: &Path) -> Self {
-        let alerts = std::fs::read(directory.join(SETTINGS_FILE))
+        let alerts: AlertSettings = std::fs::read(directory.join(SETTINGS_FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        // Auto-join always starts off: it must be turned on again on purpose.
+        let alerts = AlertSettings { auto_join: false, ..alerts };
         Self { alerts, ..Self::default() }
     }
 
@@ -501,11 +518,28 @@ impl App {
                     self.game_list.join_note = Some("Stop hosting to use auto-join.".into());
                     return Some(Task::none());
                 }
+                if *on && keywords(&self.game_list.alerts.keywords).is_empty() {
+                    self.game_list.join_note = Some("Auto-join: type keywords first.".into());
+                    return Some(Task::none());
+                }
                 self.game_list.alerts.auto_join = *on;
+                self.game_list.auto_since = on.then(Instant::now);
                 self.game_list.next_auto = None;
                 let directory = self.data_directory.clone();
                 self.game_list.save(&directory);
-                self.log(if *on { "Auto-join on" } else { "Auto-join off" });
+                let line = if *on {
+                    format!(
+                        "Auto-join on · keywords \"{}\"{} · turns off after a join or {} min",
+                        keywords(&self.game_list.alerts.keywords).join(", "),
+                        keywords_age(self.game_list.alerts.keywords_set, unix_now())
+                            .map(|age| format!(" (set {age})"))
+                            .unwrap_or_default(),
+                        AUTO_JOIN_LIMIT.as_secs() / 60
+                    )
+                } else {
+                    "Auto-join off".to_owned()
+                };
+                self.log(&line);
                 self.sync_joiner();
                 let fetch = if *on { self.start_game_list_fetch() } else { Task::none() };
                 Some(fetch)
@@ -534,9 +568,26 @@ impl App {
                 Some(Task::none())
             }
             Message::AlertKeywords(value) => {
-                self.game_list.alerts.keywords = value.chars().filter(|c| *c != '\r').take(300).collect();
-                let directory = self.data_directory.clone();
-                self.game_list.save(&directory);
+                let value: String = value.chars().filter(|c| *c != '\r').take(300).collect();
+                self.set_alert_keywords(value);
+                Some(Task::none())
+            }
+            Message::GameListSearch(value) => {
+                self.game_list.search = value.chars().filter(|c| !c.is_control()).take(SEARCH_LIMIT).collect();
+                Some(Task::none())
+            }
+            Message::SearchToKeywords => {
+                let search = self.game_list.search.trim().to_owned();
+                if keywords(&search).is_empty() {
+                    return Some(Task::none());
+                }
+                let old = self.game_list.alerts.keywords.trim().to_owned();
+                if old == search {
+                    return Some(Task::none());
+                }
+                self.set_alert_keywords(search.clone());
+                let old = if old.is_empty() { "(none)".to_owned() } else { format!("\"{old}\"") };
+                self.log(&format!("Alert keywords changed from {old} to \"{search}\" (from the search box)"));
                 Some(Task::none())
             }
             Message::GameListFetched(result) => {
@@ -647,6 +698,22 @@ impl App {
         }
     }
 
+    /// New alert keywords (typed or copied from the search box): saved with the time,
+    /// and auto-join, if on, waits until they stop changing.
+    fn set_alert_keywords(&mut self, value: String) {
+        let state = &mut self.game_list;
+        if state.alerts.keywords == value {
+            return;
+        }
+        state.alerts.keywords = value;
+        state.alerts.keywords_set = Some(unix_now());
+        if state.alerts.auto_join {
+            state.next_auto = Some(Instant::now() + KEYWORD_SETTLE);
+        }
+        let directory = self.data_directory.clone();
+        self.game_list.save(&directory);
+    }
+
     fn start_join(&mut self, game: &ListedGame, auto: bool, keyword: &str) {
         let state = &mut self.game_list;
         state.tried.insert(game.id);
@@ -668,6 +735,29 @@ impl App {
     /// Picks a room for auto-join when allowed: not hosting, not joining, not in a lobby or
     /// match, and a short pause after the last attempt.
     fn maybe_auto_join(&mut self) {
+        // Nothing joined for a while: stop, so an old setting never joins a room later.
+        let expired = {
+            let state = &self.game_list;
+            state.alerts.auto_join
+                && state.attempt.is_none()
+                && state.pending_join.is_none()
+                && state.auto_since.is_some_and(|at| at.elapsed() >= AUTO_JOIN_LIMIT)
+        };
+        if expired {
+            let state = &mut self.game_list;
+            state.alerts.auto_join = false;
+            state.auto_since = None;
+            let note = format!(
+                "Auto-join turned off: no room joined in {} min. Turn it on again to keep looking.",
+                AUTO_JOIN_LIMIT.as_secs() / 60
+            );
+            state.join_note = Some(note.clone());
+            let directory = self.data_directory.clone();
+            self.game_list.save(&directory);
+            self.log(&note);
+            self.sync_joiner();
+            return;
+        }
         let state = &self.game_list;
         if !state.alerts.auto_join
             || self.worker.is_some()
@@ -683,8 +773,7 @@ impl App {
             return;
         }
         let keys = keywords(&state.alerts.keywords);
-        let own_name = self.own_name.clone().unwrap_or_default();
-        let Some(game) = pick_room(&state.games, &keys, &state.tried, &[own_name.as_str()]).cloned() else {
+        let Some(game) = auto_join_target(self).cloned() else {
             return;
         };
         let keyword = keyword_match(&game, &keys).unwrap_or("").to_owned();
@@ -873,6 +962,31 @@ impl App {
     }
 }
 
+/// The room auto-join would join next, or None while it is off, hosting, or nothing
+/// matches. The same pick [`App::maybe_auto_join`] makes, so the list can mark it.
+fn auto_join_target(app: &App) -> Option<&ListedGame> {
+    let state = &app.game_list;
+    if !state.alerts.auto_join || app.worker.is_some() {
+        return None;
+    }
+    let keys = keywords(&state.alerts.keywords);
+    let own_name = app.own_name.clone().unwrap_or_default();
+    pick_room(&state.games, &keys, &state.tried, &[own_name.as_str()])
+}
+
+/// How long ago the keywords were set: "just now", "12 min ago", "3 days ago".
+fn keywords_age(set: Option<u64>, now: u64) -> Option<String> {
+    let seconds = now.checked_sub(set?)?;
+    Some(match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..7200 => "an hour ago".to_owned(),
+        7200..86400 => format!("{} hours ago", seconds / 3600),
+        86400..172800 => "yesterday".to_owned(),
+        _ => format!("{} days ago", seconds / 86400),
+    })
+}
+
 fn display_name(game: &ListedGame) -> String {
     if game.name.is_empty() { "(no name)".into() } else { game.name.clone() }
 }
@@ -958,6 +1072,7 @@ fn fill_bar<'a>(taken: u32, total: u32) -> Element<'a, Message> {
 }
 
 /// One room: icon · slots + bar · name / map · host · created. Click for details.
+#[allow(clippy::too_many_arguments)]
 fn room_row<'a>(
     state: &'a GameListState,
     game: &'a ListedGame,
@@ -966,6 +1081,7 @@ fn room_row<'a>(
     watched: bool,
     alike: bool,
     open: bool,
+    target: bool,
 ) -> Element<'a, Message> {
     let name = if yours { format!("{} (yours)", display_name(game)) } else { display_name(game) };
     let colour = if yours || watched || alike { p::GOLD } else { p::TEXT };
@@ -983,6 +1099,9 @@ fn room_row<'a>(
         .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
     if !meta.is_empty() {
         title = title.push(muted(meta).size(12));
+    }
+    if target {
+        title = title.push(text("▸ Auto-join will join this room next").size(12).color(p::ACCENT));
     }
     let content = row![
         icon(state, 22.0),
@@ -1028,14 +1147,31 @@ fn join_status(app: &App) -> String {
         if let Some(place) = place {
             return place;
         }
-        if keywords(&state.alerts.keywords).is_empty() {
+        let keys = keywords(&state.alerts.keywords);
+        if keys.is_empty() {
             return "Auto-join: type keywords first.".into();
         }
+        let age = keywords_age(state.alerts.keywords_set, unix_now())
+            .map(|age| format!(" (set {age})"))
+            .unwrap_or_default();
+        let left = state
+            .auto_since
+            .map(|at| AUTO_JOIN_LIMIT.saturating_sub(at.elapsed()).as_secs().div_ceil(60))
+            .map(|min| format!(" · turns off in {min} min"))
+            .unwrap_or_default();
+        let next = if state.next_auto.is_some_and(|at| Instant::now() < at) {
+            " Waiting for the keywords to stop changing…".to_owned()
+        } else {
+            match auto_join_target(app) {
+                Some(game) => format!(" Next: \"{}\" ({}/{}).", display_name(game), game.players, game.max_players),
+                None => " No matching room with a free slot yet.".to_owned(),
+            }
+        };
         let game = if state.place == Place::NoGame { " Warcraft III will be started when a room is found." } else { "" };
         let last = state.join_note.as_deref().filter(|n| n.starts_with("Could not")).map(|n| format!(" Last: {n}")).unwrap_or_default();
         return format!(
-            "Auto-join: watching for a matching room with a free slot (every {} s).{game}{last}",
-            AUTO_JOIN_REFRESH.as_secs()
+            "Auto-join uses \"{}\"{age}{left}.{next}{game}{last}",
+            keys.join(", ")
         );
     }
     place.or_else(|| state.join_note.clone()).unwrap_or_default()
@@ -1335,26 +1471,41 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let own = app.lobby.as_ref().map(|lobby| lobby.name.as_str());
+    let terms = keywords(&state.search);
     let mut shown: Vec<(&ListedGame, bool)> = if show_all {
         state.games.iter().map(|g| (g, similar(g, &family))).collect()
     } else {
         matching.iter().map(|g| (*g, true)).collect()
     };
+    let before_search = shown.len();
+    shown.retain(|(game, _)| search_match(game, &terms));
+    let target = auto_join_target(app).map(|game| game.id);
     // Your map's rooms first, then fuller rooms first.
     sort_rooms(&mut shown, state.sort);
     shown.truncate(300);
+    let shown_count = shown.len();
     let mut list = column![].spacing(6);
     if state.received.is_some() && shown.is_empty() {
-        list = list.push(muted(format!(
-            "No {label} rooms listed right now. Turn on Show all to see every game."
-        )));
+        let note = if !terms.is_empty() && before_search > 0 {
+            if show_all {
+                format!("No rooms match \"{}\".", state.search.trim())
+            } else {
+                format!("No {label} rooms match \"{}\". Turn on Show all to search every game.", state.search.trim())
+            }
+        } else if show_all {
+            "No games listed right now.".to_owned()
+        } else {
+            format!("No {label} rooms listed right now. Turn on Show all to see every game.")
+        };
+        list = list.push(muted(note));
     }
     let now = unix_now();
     for (game, alike) in shown {
         let yours = own.is_some_and(|name| name == game.name);
         let watched = state.alerted.contains(&game.id) || keyword_match(game, &keys).is_some();
         let open = state.expanded == Some(game.id);
-        list = list.push(room_row(state, game, now, yours, watched, alike && show_all && !family.is_empty(), open));
+        let next = target == Some(game.id);
+        list = list.push(room_row(state, game, now, yours, watched, alike && show_all && !family.is_empty(), open, next));
         if open {
             list = list.push(room_details(state, game, now));
         }
@@ -1372,10 +1523,41 @@ pub fn view(app: &App) -> Element<'_, Message> {
         sort_button("Room name A–Z", RoomSort::Name),
         sort_button("Most players", RoomSort::Players),
     ].spacing(6).align_y(Alignment::Center);
+
+    // Search: narrows the list only. Auto-join never reads it; "Use as keywords" is the
+    // one deliberate way to turn a search into alert/auto-join keywords.
+    let search_input = text_input("Search rooms: name, map or host (host:, room:, map: work too)", &state.search)
+        .on_input(Message::GameListSearch)
+        .padding([5, 10])
+        .size(13)
+        .style(p::input);
+    let can_copy = !terms.is_empty() && state.search.trim() != state.alerts.keywords.trim();
+    let mut search = row![effects::skin(search_input, Frame::Input)].spacing(8).align_y(Alignment::Center);
+    if !state.search.is_empty() {
+        search = search.push(
+            button(text("×").size(13).color(p::MUTED))
+                .padding([3, 8])
+                .style(p::inset)
+                .on_press(Message::GameListSearch(String::new())),
+        );
+    }
+    search = search.push(super::widgets::action("Use as keywords", Message::SearchToKeywords, can_copy));
+    let mut search_block = column![search].spacing(2);
+    if !terms.is_empty() {
+        search_block = search_block.push(
+            muted(format!(
+                "Showing {} of {} · the search only filters this list; alerts and auto-join use the keywords above",
+                shown_count, before_search
+            ))
+            .size(11),
+        );
+    }
+
     column![
         header,
         muted(status).size(12),
         alerts,
+        search_block,
         sorting,
         scrollable(container(list).padding(iced::Padding { right: 10.0, ..Default::default() }).width(Fill))
             .style(p::scrollbar)
@@ -1472,6 +1654,36 @@ mod tests {
     fn old_alert_files_load_with_auto_join_off() {
         let old: AlertSettings = serde_json::from_str(r#"{"enabled":true,"keywords":"ds"}"#).unwrap();
         assert!(old.enabled && !old.auto_join);
+    }
+
+    #[test]
+    fn auto_join_is_never_restored_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = GameListState::load(dir.path());
+        state.alerts = AlertSettings {
+            enabled: true,
+            keywords: "ds".into(),
+            auto_join: true,
+            keywords_set: Some(1_796_000_000),
+        };
+        state.save(dir.path());
+        let loaded = GameListState::load(dir.path());
+        assert!(!loaded.alerts.auto_join, "auto-join must be turned on again on purpose");
+        assert_eq!(loaded.alerts.keywords, "ds");
+        assert_eq!(loaded.alerts.keywords_set, Some(1_796_000_000));
+        assert!(loaded.search.is_empty(), "the search box is never saved");
+    }
+
+    #[test]
+    fn keyword_age_reads_naturally() {
+        let set = 1_796_000_000;
+        assert_eq!(keywords_age(Some(set), set + 5).unwrap(), "just now");
+        assert_eq!(keywords_age(Some(set), set + 12 * 60).unwrap(), "12 min ago");
+        assert_eq!(keywords_age(Some(set), set + 5 * 3600).unwrap(), "5 hours ago");
+        assert_eq!(keywords_age(Some(set), set + 30 * 3600).unwrap(), "yesterday");
+        assert_eq!(keywords_age(Some(set), set + 3 * 86400).unwrap(), "3 days ago");
+        assert!(keywords_age(None, set).is_none(), "older files have no time");
+        assert!(keywords_age(Some(set), set - 10).is_none(), "clock went back");
     }
 
     #[test]

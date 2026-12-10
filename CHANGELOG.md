@@ -7,6 +7,22 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.62.0 - 2026-12-10
+
+### Added
+- **Search box on the Game list.** Narrows the room list as you type (room name, map or host; `host:`, `room:`, `map:` work too; comma = any of). Any part of a word matches, so `d`, `di`, `dir` already narrow the list. Works together with Show all: it searches your map's rooms, or every room when Show all is on. × clears it. Kept only while the launcher runs. Alerts and auto-join never read it.
+- **Use as keywords** (next to the search box): copies the search into the alert keywords, which auto-join uses. The old keywords are written to Recent activity so they can be put back.
+- **Auto-join target marker.** While auto-join is on, the room it will join next is marked "▸ Auto-join will join this room next", and the auto-join line names it (also when the search or map filter hides it).
+
+### Changed
+- **Auto-join is harder to trigger by accident:**
+  - It always starts **off** when the launcher starts, even if it was on when the launcher closed. Keywords and Room alerts are still restored.
+  - It turns itself off after **30 minutes** without joining a room (it already turned off after a join, when hosting starts, and after a permanent failure).
+  - It cannot be turned on with no keywords.
+  - When the keywords change while it is on, it waits until they have not changed for 3 s, so a half-typed keyword never picks a room.
+  - The auto-join line shows the keywords it uses, when they were set (e.g. "set 3 days ago"), the minutes left and the room it will join next. Turning it on writes the same to Recent activity.
+- `room_alerts.json` gains `keywords_set` (when the keywords last changed). Older files load as before; the age is shown once the keywords are changed.
+
 ## 0.61.0 - 2026-12-08
 
 ### Added
