@@ -7,6 +7,11 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.62.1 - 2026-12-10
+
+### Fixed
+- Build: the new search test sat in `detail_tests` in `hosting/game_list.rs`, where the `game()` test helper is not visible (E0425). It is moved into `tests` next to the other keyword tests.
+
 ## 0.62.0 - 2026-12-10
 
 ### Added

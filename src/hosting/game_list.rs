@@ -309,6 +309,22 @@ mod tests {
         // An unknown prefix is part of the keyword.
         assert_eq!(keyword_match(&g, &keywords("td:x")), None);
     }
+
+    #[test]
+    fn search_matches_parts_of_words_while_typing() {
+        let ds = game("Direct Strike #12", "Direct Strike 6.5.13f");
+        let kids = game("Kids TD", "Kids Tower Defense");
+        for typed in ["d", "di", "dire", "direct s", "DIRECTSTRIKE", "map:strike", "room:#12"] {
+            assert!(search_match(&ds, &keywords(typed)), "{typed}");
+        }
+        assert!(search_match(&kids, &keywords("ds")), "search is looser than alert keywords");
+        assert!(keyword_match(&kids, &keywords("ds")).is_none());
+        assert!(!search_match(&kids, &keywords("strike")));
+        assert!(search_match(&kids, &keywords("strike, kids")), "any term");
+        assert!(search_match(&kids, &[]), "empty box shows everything");
+        assert!(search_match(&kids, &keywords("host:")), "prefix alone shows everything");
+        assert!(!search_match(&kids, &keywords("map:direct")));
+    }
 }
 
 pub fn game_detail_url(id: u64) -> String {
@@ -587,21 +603,5 @@ mod detail_tests {
         assert!(parse_detail(br#"{"status":"ERROR","body":null}"#).is_err());
         assert!(parse_detail(br#"{"status":"OK","body":null}"#).is_err());
         assert!(parse_detail(b"<html>").is_err());
-    }
-
-    #[test]
-    fn search_matches_parts_of_words_while_typing() {
-        let ds = game("Direct Strike #12", "Direct Strike 6.5.13f");
-        let kids = game("Kids TD", "Kids Tower Defense");
-        for typed in ["d", "di", "dire", "direct s", "DIRECTSTRIKE", "map:strike", "room:#12"] {
-            assert!(search_match(&ds, &keywords(typed)), "{typed}");
-        }
-        assert!(search_match(&kids, &keywords("ds")), "search is looser than alert keywords");
-        assert!(keyword_match(&kids, &keywords("ds")).is_none());
-        assert!(!search_match(&kids, &keywords("strike")));
-        assert!(search_match(&kids, &keywords("strike, kids")), "any term");
-        assert!(search_match(&kids, &[]), "empty box shows everything");
-        assert!(search_match(&kids, &keywords("host:")), "prefix alone shows everything");
-        assert!(!search_match(&kids, &keywords("map:direct")));
     }
 }
