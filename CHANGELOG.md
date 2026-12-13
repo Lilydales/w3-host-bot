@@ -7,6 +7,12 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.62.2 - 2026-12-13
+
+### Fixed
+- DS lookup: players with a ds-report profile but no games on the configured patch (`filteredTotal` null/empty) were logged as "failed · HTTP 200, unreadable answer". They now read as 0 matches, so the badge and the match filter work. Numbers sent as `95.0` or `"95"` are also accepted.
+- When a reply still can't be read, the Activity line now shows what `level` and `filteredTotal` actually were instead of the first 90 characters of the reply.
+
 ## 0.62.1 - 2026-12-10
 
 ### Fixed

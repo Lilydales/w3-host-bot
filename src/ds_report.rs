@@ -2,7 +2,6 @@
 //!
 //! `lookup` blocks, so it only ever runs on a short-lived background thread
 //! (see `hosting::ds_check`). Network failures are never treated as a verdict.
-use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
 
@@ -64,24 +63,44 @@ impl Lookup {
     }
 }
 
-#[derive(Deserialize)]
-struct Response {
-    level: u32,
-    #[serde(rename = "filteredTotal")]
-    filtered_total: Total,
+/// A JSON number as a whole count: accepts `95`, `95.0` and `"95"`; rejects negatives.
+fn count(value: &serde_json::Value) -> Option<u32> {
+    let n = match value {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (n.is_finite() && n >= 0.0 && n <= f64::from(u32::MAX)).then(|| n as u32)
 }
 
-#[derive(Deserialize)]
-struct Total {
-    matches: u32,
-}
-
+/// Reads `level` and `filteredTotal.matches`. `level` is required. A player with a
+/// profile but no games on this patch gets `filteredTotal: null` (or no `matches`):
+/// that counts as 0 matches rather than an unreadable answer.
 pub fn parse(body: &str) -> Option<DsStats> {
-    let response: Response = serde_json::from_str(body).ok()?;
-    Some(DsStats {
-        level: response.level,
-        matches: response.filtered_total.matches,
-    })
+    let root: serde_json::Value = serde_json::from_str(body.trim_start_matches('\u{feff}')).ok()?;
+    let level = count(root.get("level")?)?;
+    let matches = match root.get("filteredTotal").and_then(|t| t.get("matches")) {
+        None | Some(serde_json::Value::Null) => 0,
+        Some(v) => count(v)?,
+    };
+    Some(DsStats { level, matches })
+}
+
+/// For the Activity page when a reply cannot be read: what `level` and
+/// `filteredTotal` actually were, so the cause is visible despite the snippet cut.
+fn explain_unreadable(body: &str) -> String {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body.trim_start_matches('\u{feff}')) else {
+        return format!("not JSON: {}", snippet(body));
+    };
+    let show = |v: Option<&serde_json::Value>| match v {
+        None => "missing".to_string(),
+        Some(v) => v.to_string().chars().take(80).collect(),
+    };
+    format!(
+        "level={}, filteredTotal={}",
+        show(root.get("level")),
+        show(root.get("filteredTotal"))
+    )
 }
 
 pub fn request_body(tag: &str, patch: &str) -> String {
@@ -122,7 +141,7 @@ pub fn lookup_explained(tag: &str, patch: &str) -> (Lookup, String) {
                 Some(stats) => (Lookup::Found(stats), format!("HTTP {status}")),
                 None => (
                     Lookup::Failed,
-                    format!("HTTP {status}, unreadable answer: {}", snippet(&text)),
+                    format!("HTTP {status}, unreadable answer: {}", explain_unreadable(&text)),
                 ),
             }
         }
@@ -183,9 +202,24 @@ mod tests {
     fn level_and_filtered_matches_are_read_and_other_fields_ignored() {
         let body = r#"{"level":57,"name":"x","filteredTotal":{"matches":312,"wins":1},"extra":[1]}"#;
         assert_eq!(parse(body), Some(DsStats { level: 57, matches: 312 }));
-        assert_eq!(parse(r#"{"level":5}"#), None);
         assert_eq!(parse("<html>"), None);
+        assert_eq!(parse(r#"{"name":"x"}"#), None);
         assert_eq!(parse(r#"{"level":-1,"filteredTotal":{"matches":1}}"#), None);
+    }
+
+    #[test]
+    fn profiles_without_games_on_the_patch_read_as_zero_matches() {
+        let zero = Some(DsStats { level: 95, matches: 0 });
+        assert_eq!(parse(r#"{"name":"p#1","level":95,"filteredTotal":null}"#), zero);
+        assert_eq!(parse(r#"{"level":95}"#), zero);
+        assert_eq!(parse(r#"{"level":95,"filteredTotal":{}}"#), zero);
+        assert_eq!(parse(r#"{"level":95.0,"filteredTotal":{"matches":"12"}}"#), Some(DsStats { level: 95, matches: 12 }));
+    }
+
+    #[test]
+    fn unreadable_replies_name_the_fields() {
+        assert_eq!(explain_unreadable(r#"{"level":"abc"}"#), r#"level="abc", filteredTotal=missing"#);
+        assert!(explain_unreadable("<html>").starts_with("not JSON"));
     }
 
     #[test]
