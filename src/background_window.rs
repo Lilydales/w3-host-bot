@@ -332,6 +332,71 @@ pub(crate) fn protected(window: HWND) -> bool {
             .is_some_and(|(_, alpha, flags)| alpha == 0 && flags & LWA_ALPHA != 0)
 }
 
+struct Repair {
+    pid: u32,
+    repaired: bool,
+}
+
+unsafe extern "system" fn repair_window(window: HWND, data: LPARAM) -> i32 {
+    let repair = unsafe { &mut *(data as *mut Repair) };
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+    }
+    if pid != repair.pid || unsafe { GetAncestor(window, GA_ROOT) } != window {
+        return 1;
+    }
+    // A guard (or its restore) still owns this window: leave it alone.
+    if unsafe { !GetPropW(window, MARK.as_ptr()).is_null() } {
+        return 1;
+    }
+    let mut title = [0u16; 128];
+    let len = unsafe { GetWindowTextW(window, title.as_mut_ptr(), 128) }.max(0) as usize;
+    if !String::from_utf16_lossy(&title[..len]).starts_with("Warcraft III") {
+        return 1;
+    }
+    unsafe {
+        // Leftovers of an interrupted hide or preview: zero opacity, click-through,
+        // no activation. Warcraft III itself never uses these on its main window.
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        let leftover = (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) as isize;
+        let invisible = style & WS_EX_LAYERED as isize != 0
+            && layered_attributes(window).is_some_and(|(_, alpha, flags)| flags & LWA_ALPHA != 0 && alpha == 0);
+        if invisible || style & leftover != 0 {
+            let mut fixed = style & !leftover;
+            if invisible {
+                fixed &= !(WS_EX_LAYERED as isize);
+            }
+            SetWindowLongPtrW(window, GWL_EXSTYLE, fixed);
+            repair.repaired = true;
+        }
+        if IsWindowEnabled(window) == 0 {
+            EnableWindow(window, 1);
+            repair.repaired = true;
+        }
+        if IsWindowVisible(window) == 0 {
+            ShowWindowAsync(window, SW_SHOWNA);
+            repair.repaired = true;
+        }
+    }
+    1
+}
+
+/// Makes sure the game's main window is really visible and usable when nothing should
+/// be hiding it. Repairs what an interrupted hide or preview left behind (hidden,
+/// zero opacity, disabled or unable to take keyboard focus). True when it changed
+/// something. Skipped while a preview holds the window.
+pub(crate) fn ensure_shown(pid: u32) -> bool {
+    let Some(_lock) = crate::window_capture::try_window_access() else {
+        return false;
+    };
+    let mut repair = Repair { pid, repaired: false };
+    unsafe {
+        EnumWindows(Some(repair_window), &mut repair as *mut Repair as LPARAM);
+    }
+    repair.repaired
+}
+
 fn layered_attributes(window: HWND) -> Option<(u32, u8, u32)> {
     let (mut color, mut alpha, mut flags) = (0, 0, 0);
     (unsafe { GetLayeredWindowAttributes(window, &mut color, &mut alpha, &mut flags) } != 0)

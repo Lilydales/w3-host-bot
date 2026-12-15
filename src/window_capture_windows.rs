@@ -108,10 +108,12 @@ impl RenderWindow {
         if unsafe { IsWindowVisible(*window) } == 0 {
             // A hidden DirectX window returns a black PrintWindow image. Let it
             // render briefly with zero opacity, no activation and no hit testing.
-            // Existing layered windows have their own presentation contract.
-            if style & WS_EX_LAYERED as isize != 0 && !crate::background_window::protected(*window)
-            {
-                return Err("The game window uses an unsupported presentation mode.".into());
+            // Only a window the background guard is holding hidden may be rendered
+            // this way. A window hidden for any other reason (for example one that is
+            // being shown again right now, which happens asynchronously) must not be
+            // touched: hiding it again afterwards would strand it invisible.
+            if !crate::background_window::protected(*window) {
+                return Err("The game window is hidden.".into());
             }
             render.applied_style =
                 style | (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) as isize;
@@ -148,7 +150,23 @@ impl Drop for RenderWindow {
         let mut pid = 0;
         unsafe {
             GetWindowThreadProcessId(self.window, &mut pid);
-            if pid == self.pid && GetWindowLongPtrW(self.window, GWL_EXSTYLE) == self.applied_style
+            if pid != self.pid {
+                return;
+            }
+            // Always put the window back where it was, even if the guard changed its
+            // style meanwhile; otherwise it reappears at the virtual-screen corner.
+            SetWindowPos(
+                self.window,
+                null_mut(),
+                self.rect.left,
+                self.rect.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            // Hide again only while the guard still owns the window.
+            if crate::background_window::protected(self.window)
+                && GetWindowLongPtrW(self.window, GWL_EXSTYLE) == self.applied_style
             {
                 ShowWindow(self.window, SW_HIDE);
                 SetWindowPos(

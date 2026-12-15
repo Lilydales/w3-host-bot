@@ -195,30 +195,59 @@ mod native {
     /// Brings the game window to the front. A tap of Alt first lets a background process
     /// take the foreground, which Windows otherwise refuses.
     pub fn focus(pid: u32) -> Result<bool, String> {
-        use windows_sys::Win32::UI::{
-            Input::KeyboardAndMouse::{INPUT_KEYBOARD, KEYEVENTF_KEYUP, VK_MENU},
-            WindowsAndMessaging::{GetForegroundWindow, IsIconic, SW_RESTORE, ShowWindow},
+        use windows_sys::Win32::{
+            System::Threading::{AttachThreadInput, GetCurrentThreadId},
+            UI::{
+                Input::KeyboardAndMouse::{
+                    INPUT_KEYBOARD, IsWindowEnabled, KEYEVENTF_KEYUP, SetFocus, VK_MENU,
+                },
+                WindowsAndMessaging::{
+                    BringWindowToTop, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
+                    IsIconic, SW_RESTORE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+                },
+            },
         };
         let (window, _, _) = window(pid)?;
-        unsafe {
-            if GetForegroundWindow() == window {
-                return Ok(false);
+        let already = unsafe {
+            // Just shown from the background: wait until it can really take input,
+            // or it becomes the foreground window without keyboard focus.
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            if IsWindowEnabled(window) == 0
+                || style & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) as isize != 0
+            {
+                return Err("The game window is not ready for input yet.".into());
             }
+            let already = GetForegroundWindow() == window;
             if IsIconic(window) != 0 {
                 ShowWindow(window, SW_RESTORE);
             }
-            let mut keys: [INPUT; 2] = zeroed();
-            for (input, flags) in keys.iter_mut().zip([0, KEYEVENTF_KEYUP]) {
-                input.r#type = INPUT_KEYBOARD;
-                input.Anonymous.ki.wVk = VK_MENU;
-                input.Anonymous.ki.dwFlags = flags;
+            if !already {
+                let mut keys: [INPUT; 2] = zeroed();
+                for (input, flags) in keys.iter_mut().zip([0, KEYEVENTF_KEYUP]) {
+                    input.r#type = INPUT_KEYBOARD;
+                    input.Anonymous.ki.wVk = VK_MENU;
+                    input.Anonymous.ki.dwFlags = flags;
+                }
+                SendInput(2, keys.as_ptr(), size_of::<INPUT>() as i32);
             }
-            SendInput(2, keys.as_ptr(), size_of::<INPUT>() as i32);
-            if SetForegroundWindow(window) == 0 {
+            // Share input state with the game's thread so SetFocus is allowed: this
+            // gives Warcraft III keyboard focus, not only the foreground (the reason
+            // typing needed an Alt+Tab before).
+            let ours = GetCurrentThreadId();
+            let game = GetWindowThreadProcessId(window, std::ptr::null_mut());
+            let attached = game != 0 && game != ours && AttachThreadInput(ours, game, 1) != 0;
+            let shown = already || SetForegroundWindow(window) != 0;
+            BringWindowToTop(window);
+            SetFocus(window);
+            if attached {
+                AttachThreadInput(ours, game, 0);
+            }
+            if !shown {
                 return Err("Windows did not allow bringing the game to the front.".into());
             }
-        }
-        Ok(true)
+            already
+        };
+        Ok(!already)
     }
 
     /// Posts a click to the window without touching the user's mouse.

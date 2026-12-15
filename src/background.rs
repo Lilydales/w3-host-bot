@@ -44,6 +44,9 @@ mod native {
         guard: Option<crate::background_window::Guard>,
         audio: Option<crate::background_audio::Guard>,
         process: HANDLE,
+        /// When the game was last shown (guard dropped) and last checked for leftovers.
+        revealed_at: Option<Instant>,
+        checked_at: Option<Instant>,
     }
 
     pub struct HostLease(HANDLE);
@@ -165,6 +168,8 @@ mod native {
                 guard: None,
                 audio: None,
                 process,
+                revealed_at: None,
+                checked_at: None,
             })
         }
         pub fn terminate(&mut self) -> Result<(), String> {
@@ -206,7 +211,22 @@ mod native {
         }
         pub fn reveal(&mut self) {
             self.audio = None;
-            self.guard = None;
+            if self.guard.take().is_some() {
+                self.revealed_at = Some(Instant::now());
+            }
+        }
+        /// While the game should be visible, checks every 2 s (after giving the guard's
+        /// own restore a moment) that the window really came back and can take input.
+        fn keep_shown(&mut self) {
+            let now = Instant::now();
+            if self.revealed_at.is_some_and(|at| now - at < Duration::from_millis(1500))
+                || self.checked_at.is_some_and(|at| now - at < Duration::from_secs(2))
+                || !self.running()
+            {
+                return;
+            }
+            self.checked_at = Some(now);
+            crate::background_window::ensure_shown(self.pid);
         }
         pub fn hide(&mut self) -> Result<(), String> {
             self.hide_until(
@@ -223,6 +243,7 @@ mod native {
                 // Shown again (and unmuted) when hiding is not wanted any more, e.g. a
                 // player-mode match started or "W3 in background" was switched off.
                 self.reveal();
+                self.keep_shown();
                 return Ok(());
             }
             if self.audio.is_none() {
@@ -250,6 +271,19 @@ mod native {
     impl Drop for Background {
         fn drop(&mut self) {
             self.reveal();
+            if self.running() {
+                // Nobody ticks this game any more (e.g. the join watcher stopped), so
+                // check once the guard's own restore has finished that it really is back.
+                let pid = self.pid;
+                let _ = std::thread::Builder::new()
+                    .name("ghost-reveal-check".into())
+                    .spawn(move || {
+                        for wait in [1500, 2500] {
+                            std::thread::sleep(Duration::from_millis(wait));
+                            crate::background_window::ensure_shown(pid);
+                        }
+                    });
+            }
             unsafe {
                 CloseHandle(self.process);
             }

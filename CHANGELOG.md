@@ -7,6 +7,13 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.62.3 - 2026-12-15
+
+### Fixed
+- **W3 in background: the game sometimes never came back.** The launcher preview could catch Warcraft III in the moment it was being shown again (Windows shows it asynchronously), treat it as a background window and hide it again afterwards. Nothing owned the window any more, so switching the option on and off could not bring it back and the bot had to be restarted. The preview now only renders a hidden window while the background guard is holding it, and always puts the window back at its own position.
+- When the game should be visible, the bot now checks every 2 s (and once more shortly after the join watcher or hosting lets go of the game) that the window is really shown, enabled and not left transparent, click-through or unable to take focus, and repairs it.
+- **Typing did not work after the game came back** until Alt+Tab. Bringing the game forward now waits until the window can take input, then also gives it keyboard focus, not only the foreground.
+
 ## 0.62.2 - 2026-12-13
 
 ### Fixed
