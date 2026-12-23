@@ -314,6 +314,8 @@ pub struct GameListState {
     /// You joined a room while this game runs: keep watching it, so "W3 in background"
     /// can hide it again after the match.
     pub joined_session: bool,
+    /// The match results screen is open (reported by the joiner).
+    pub results: bool,
     /// Search box: narrows the list only. Not saved; alerts and auto-join ignore it.
     pub search: String,
     /// When auto-join was turned on (for [`AUTO_JOIN_LIMIT`]).
@@ -321,6 +323,15 @@ pub struct GameListState {
 }
 
 impl GameListState {
+    /// No join in progress or about to start: no attempt, no waiting Join click, no
+    /// recheck and no auto-join looking for a room.
+    pub(super) fn join_idle(&self) -> bool {
+        self.attempt.is_none()
+            && self.pending_join.is_none()
+            && self.recheck.is_none()
+            && !self.alerts.auto_join
+    }
+
     pub fn load(directory: &Path) -> Self {
         let alerts: AlertSettings = std::fs::read(directory.join(SETTINGS_FILE))
             .ok()
@@ -654,6 +665,8 @@ impl App {
         let want = self.worker.is_none() && (state.alerts.auto_join || state.attempt.is_some()
             || matches!(state.place, Place::Lobby(_) | Place::InGame)
             || (state.joined_session && self.form.profile.run_in_background)
+            // Keep watching after a joined match, so an idle game can be closed.
+            || (state.joined_session && self.form.profile.idle_exit)
             || self.host_after_leave.is_some());
         match (want, state.joiner.is_some()) {
             (true, false) => match {
@@ -670,6 +683,7 @@ impl App {
                 state.joiner = None;
                 state.attempt = None;
                 state.place = Place::default();
+                state.results = false;
                 state.joined_lobby = None;
                 state.joined_session = false;
             }
@@ -687,6 +701,7 @@ impl App {
         state.pending_join = None;
         state.recheck = None;
         state.place = Place::default();
+        state.results = false;
         state.join_note = None;
         state.joined_lobby = None;
         state.joined_session = false;
@@ -805,8 +820,12 @@ impl App {
                     if !matches!(place, Place::Lobby(_)) {
                         self.game_list.joined_lobby = None;
                     }
+                    if place != Place::InGame {
+                        self.game_list.results = false;
+                    }
                     self.game_list.place = place;
                 }
+                JoinEvent::Results(open) => self.game_list.results = open,
                 JoinEvent::Lobby(snapshot) => {
                     if let Some(lobby) = &snapshot {
                         self.chat.lobby(&lobby.name, super::journal::clock(), &super::journal::today());
@@ -1654,6 +1673,25 @@ mod tests {
     fn old_alert_files_load_with_auto_join_off() {
         let old: AlertSettings = serde_json::from_str(r#"{"enabled":true,"keywords":"ds"}"#).unwrap();
         assert!(old.enabled && !old.auto_join);
+    }
+
+    #[test]
+    fn join_idle_needs_no_join_in_progress_and_no_auto_join() {
+        let mut state = GameListState::default();
+        assert!(state.join_idle());
+        state.attempt = Some((1, "Room".into(), false));
+        assert!(!state.join_idle(), "a join is running");
+        state.attempt = None;
+        state.pending_join = Some((2, "Room".into()));
+        assert!(!state.join_idle(), "a Join click is waiting for the list");
+        state.pending_join = None;
+        state.recheck = Some((3, "Room".into(), "x".into()));
+        assert!(!state.join_idle(), "a failed join is being rechecked");
+        state.recheck = None;
+        state.alerts.auto_join = true;
+        assert!(!state.join_idle(), "auto-join is looking for a room");
+        state.alerts.auto_join = false;
+        assert!(state.join_idle());
     }
 
     #[test]

@@ -128,7 +128,7 @@ impl App {
         }
     }
 
-    fn exit_game_task(&mut self) -> Task<Message> {
+    pub(super) fn exit_game_task(&mut self) -> Task<Message> {
         self.exiting_game = true;
         self.notify(Ok(()), "Closing Warcraft III…");
         Task::perform(

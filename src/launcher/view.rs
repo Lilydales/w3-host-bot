@@ -190,6 +190,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         base
     };
     let composed = super::ds_maps::modal(app, composed);
+    let composed = super::idle_exit::card(app, composed);
     super::close_ui::modal(app, super::update_ui::modal(app, composed))
 }
 /// Space between a panel's ornate border and its content (same as Hosting).

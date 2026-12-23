@@ -97,6 +97,10 @@ pub struct Profile {
     /// starts, and hide it again when the match ends.
     #[serde(default = "private_by_default")]
     pub run_in_background: bool,
+    /// After joining rooms (not hosting): when Warcraft III sits idle at the menu or
+    /// results screen, show a countdown popup and then close it.
+    #[serde(default = "private_by_default")]
+    pub idle_exit: bool,
     /// Play the optional .wav cues from the sounds folder.
     #[serde(default = "private_by_default")]
     pub play_sounds: bool,
@@ -229,6 +233,7 @@ impl Default for Profile {
             exit_game_on_stop: false,
             seat: Default::default(),
             run_in_background: true,
+            idle_exit: true,
             play_sounds: true,
             upload_wc3stats: true,
         }

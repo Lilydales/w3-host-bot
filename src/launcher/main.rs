@@ -19,6 +19,7 @@ mod instance;
 mod close_ui;
 mod history;
 mod history_view;
+mod idle_exit;
 mod hosting;
 mod hosting_view;
 mod journal;

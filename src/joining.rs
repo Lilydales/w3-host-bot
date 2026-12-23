@@ -53,6 +53,10 @@ const LISTING_SECONDS: u64 = 30;
 pub const ROOM_NOT_LISTED: &str = "Warcraft III did not list this room.";
 /// Seconds to start Warcraft III through Battle.net.
 const LAUNCH_SECONDS: u64 = 150;
+/// The hidden results screen is closed again when it is still open after this long.
+const SCORE_CLOSE_RETRY: Duration = Duration::from_secs(5);
+/// Most times the results screen is closed per match (the first close included).
+const SCORE_CLOSE_TRIES: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinTarget {
@@ -86,6 +90,8 @@ pub enum JoinEvent {
     /// A lobby chat line; `own` for your own messages.
     Chat { sender: String, text: String, own: bool },
     Joined { id: u64, lobby: String },
+    /// The match results screen opened (`true`) or is gone (`false`).
+    Results(bool),
     /// `permanent`: retrying other rooms will not help (signed out, wrong build…).
     Failed { id: u64, reason: String, permanent: bool },
 }
@@ -563,6 +569,9 @@ struct Connected {
     roster_asked: Instant,
     /// The results screen of this match was closed already.
     score_closed: bool,
+    /// When it was last asked to close, and how many times.
+    score_closed_at: Option<Instant>,
+    score_tries: u8,
     /// Brought to the front for this match already.
     focused: bool,
     hide_error: Option<String>,
@@ -579,6 +588,8 @@ impl Connected {
             own_name: None,
             roster_asked: Instant::now(),
             score_closed: false,
+            score_closed_at: None,
+            score_tries: 0,
             focused: false,
             hide_error: None,
         }
@@ -628,6 +639,8 @@ impl Connected {
                         && background::RUN_IN_BACKGROUND.load(Ordering::SeqCst) =>
                 {
                     self.score_closed = true;
+                    self.score_closed_at = Some(Instant::now());
+                    self.score_tries = 1;
                     commands.push(Command::empty("ScoreScreenClose"));
                     let _ = tx.send(JoinEvent::Status(
                         "Match finished · results closed, Warcraft III back in the background".into(),
@@ -649,6 +662,25 @@ impl Connected {
         if in_lobby && self.roster_asked.elapsed() >= Duration::from_secs(3) {
             self.roster_asked = Instant::now();
             commands.push(Command::empty("SendGameLobbySetup"));
+        }
+        // The game sometimes ignores the first close and stays on the (hidden) results
+        // screen: ask again, a few times.
+        if self.flow.score && self.score_closed && background::RUN_IN_BACKGROUND.load(Ordering::SeqCst) {
+            if self.score_tries < SCORE_CLOSE_TRIES
+                && self.score_closed_at.is_some_and(|at| at.elapsed() >= SCORE_CLOSE_RETRY)
+            {
+                self.score_tries += 1;
+                self.score_closed_at = Some(Instant::now());
+                commands.push(Command::empty("ScoreScreenClose"));
+                let _ = tx.send(JoinEvent::Status(format!(
+                    "Results screen still open · closing it again ({}/{SCORE_CLOSE_TRIES})",
+                    self.score_tries
+                )));
+            }
+        } else if !self.flow.score {
+            self.score_closed = false;
+            self.score_closed_at = None;
+            self.score_tries = 0;
         }
         let in_match = self.flow.in_match();
         background::SHOW_GAME.store(in_match, Ordering::SeqCst);
@@ -694,6 +726,14 @@ fn chat_text(text: &str) -> String {
     if line.starts_with('/') { format!(" {line}") } else { line.to_owned() }
 }
 
+/// Tells the launcher when the results screen opens or goes away.
+fn report_score(tx: &Sender<JoinEvent>, reported: &mut bool, score: bool) {
+    if *reported != score {
+        *reported = score;
+        let _ = tx.send(JoinEvent::Results(score));
+    }
+}
+
 fn send_all(client: &mut Client, commands: Vec<Command>) -> Result<(), ()> {
     for command in commands {
         client.send(command.message, command.payload).map_err(|_| ())?;
@@ -713,6 +753,7 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
     let mut connected: Option<Connected> = None;
     let mut next_probe = Instant::now();
     let mut reported = None;
+    let mut reported_score = false;
     let emit = |event: JoinEvent| {
         let _ = tx.send(event);
     };
@@ -798,6 +839,7 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
                     }
                     connected = None;
                     report(&Place::Unknown, &mut reported);
+                    report_score(tx, &mut reported_score, false);
                     next_probe = Instant::now() + Duration::from_secs(2);
                     continue;
                 }
@@ -818,9 +860,11 @@ fn run(rx: &Receiver<JoinControl>, tx: &Sender<JoinEvent>, stop: &AtomicBool) {
             }
             let place = c.flow.place().clone();
             report(&place, &mut reported);
+            report_score(tx, &mut reported_score, c.flow.score);
             continue;
         }
         // Not connected: look for the game, start it when a join is waiting.
+        report_score(tx, &mut reported_score, false);
         if Instant::now() < next_probe {
             thread::sleep(Duration::from_millis(100));
             continue;
@@ -1121,6 +1165,31 @@ mod tests {
         let (_, events) = flow.tick(30 + DOWNLOAD_IDLE_SECONDS);
         assert!(matches!(&events[..], [JoinEvent::Failed { id: 7, .. }]));
         assert!(!flow.joining());
+    }
+
+    #[test]
+    fn the_flow_knows_when_the_results_screen_is_open() {
+        let (mut flow, _) = Flow::new(false, 0);
+        flow.on_event(&ev("SetGlueScreen", json!({"screen": "LOADING_SCREEN"})), 1);
+        assert!(flow.in_match() && !flow.score);
+        flow.on_event(&ev("SetGlueScreen", json!({"screen": "SCORE_SCREEN"})), 2);
+        assert_eq!(flow.place(), &Place::InGame);
+        assert!(flow.score && !flow.in_match(), "the results screen is not a running match");
+        flow.on_event(&ev("SetGlueScreen", json!({"screen": "MAIN_MENU"})), 3);
+        assert!(!flow.score);
+        assert_eq!(flow.place(), &Place::Menu);
+    }
+
+    #[test]
+    fn report_score_sends_only_changes() {
+        let (tx, rx) = mpsc::channel();
+        let mut reported = false;
+        report_score(&tx, &mut reported, false);
+        report_score(&tx, &mut reported, true);
+        report_score(&tx, &mut reported, true);
+        report_score(&tx, &mut reported, false);
+        let events: Vec<JoinEvent> = rx.try_iter().collect();
+        assert_eq!(events, [JoinEvent::Results(true), JoinEvent::Results(false)]);
     }
 
     #[test]

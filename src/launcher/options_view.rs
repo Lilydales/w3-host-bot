@@ -151,6 +151,18 @@ fn hosting_section(app: &App) -> Element<'_, Message> {
         muted("The game is shown when a match starts loading and hidden again when it ends (the \
                results screen is closed for you). Turning this off shows the game right away. \
                The observer bot always keeps it hidden."),
+        toggler(profile.idle_exit)
+            .label("Close Warcraft III when it is idle after joining a room")
+            .size(21)
+            .text_size(14)
+            .on_toggle(Message::IdleExitSetting),
+        muted(format!(
+            "When you are not hosting and Warcraft III has sat at the menu or the results screen \
+             for {} s, a small popup counts down {} s (with a sound) and then closes the game. \
+             Keep open stops it until the game is used again.",
+            super::idle_exit::IDLE_WAIT.as_secs(),
+            super::idle_exit::COUNTDOWN.as_secs()
+        )),
         if app.worker.is_none() {
             column![
                 toggler(profile.player_host)

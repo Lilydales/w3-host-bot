@@ -203,6 +203,11 @@ pub enum Message {
     PlaySounds(bool),
     /// Play as host and joining: keep Warcraft III hidden until a match starts.
     RunInBackground(bool),
+    /// Options: close an idle Warcraft III after joining a room (popup with a countdown).
+    IdleExitSetting(bool),
+    /// The idle popup: keep Warcraft III open / close it now.
+    IdleExitKeep,
+    IdleExitNow,
     /// Options: upload match replays to wc3stats.com.
     UploadWc3stats(bool),
     DailyMatchNumbers(bool),
@@ -463,6 +468,8 @@ pub struct App {
     pub(super) catch_up: super::replay_import::CatchUp,
     pub(super) game_list: super::game_list_view::GameListState,
     pub(super) sounds: super::sounds::Sounds,
+    /// Idle Warcraft III popup timer (see `idle_exit`).
+    pub(super) idle: super::idle_exit::IdleExit,
     /// What the X button does: ask (default), or a remembered choice.
     pub(super) close_choice: super::close_ui::CloseChoice,
     /// The close dialog is open for this window; `remember` is its checkbox.
@@ -585,6 +592,7 @@ impl App {
             catch_up: Default::default(),
             game_list: super::game_list_view::GameListState::load(directory),
             sounds: super::sounds::Sounds::new(directory),
+            idle: Default::default(),
             close_choice: super::close_ui::load(directory),
             close_prompt: None,
             hosting_since: None,
@@ -684,6 +692,9 @@ impl App {
             return task;
         }
         if let Some(task) = self.game_message(&message) {
+            return task;
+        }
+        if let Some(task) = self.idle_message(&message) {
             return task;
         }
         if let Message::Tray(event) = message {

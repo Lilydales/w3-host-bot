@@ -7,6 +7,15 @@ Versioning (semver, `MAJOR.MINOR.PATCH`): every change set bumps the version.
 Bump it in 4 places: `Cargo.toml`, `Cargo.lock` (package `ghost-reforged`),
 `packaging/windows/setup/Cargo.toml`, `packaging/windows/setup/Cargo.lock`.
 
+## 0.63.0 - 2026-12-23
+
+### Added
+- **Idle Warcraft III is closed after joining a room.** After a joined match the game could be left running at the menu or stuck on its (hidden) results screen. When you are not hosting, nothing is being joined, and the game has been at the menu or the results screen for 45 s, a small popup in the lower right counts down 30 s (with the new `idle_exit.wav` cue, played again for the last 10 s, and a tray notice when the launcher is in the tray) and then closes Warcraft III. **Keep open** cancels it until the game is used again; **Close now** closes it at once. Never while hosting, joining (including auto-join), in a lobby or in a match, or with several Warcraft III clients. Before closing it checks once more that the game is still idle. Options → Hosting: "Close Warcraft III when it is idle after joining a room" (on by default, saved per profile). Recent activity says what happened.
+- The launcher now keeps watching the game after a joined match even with "W3 in background" off, so it can tell the game is idle (it stops when Warcraft III is closed).
+
+### Fixed
+- **Hidden results screen that stayed open.** "W3 in background" closed the results screen of a joined match once; if the game ignored it, the game stayed on the results screen hidden. It now asks again every 5 s, up to 5 times in total (Recent activity: "Results screen still open · closing it again (2/5)").
+
 ## 0.62.3 - 2026-12-15
 
 ### Fixed
